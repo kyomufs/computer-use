@@ -1,0 +1,130 @@
+# computer-use для Linux — дизайн и план
+
+Статус: черновик, согласование в процессе. Дата: 2026-12-17.
+
+## Цель
+
+Агент (DSH) управляет компьютером через MCP-инструменты, как это делает Codex computer-use:
+
+- **`:99` — экран агента.** Собственный Xvfb + openbox + AT-SPI. Полный доступ: пиксели,
+  семантика, ввод. Всё, что ломается, ломается здесь.
+- **`:0` — реальный экран пользователя** (Hyprland, Xwayland). Чтение: скриншот всего
+  вывода, список окон/воркспейсов. Ввод — только по явному разрешению, через uinput.
+
+## Не цели v1
+
+- Native-Wayland-управление (плагин cua для Hyprland, `CUA_DRIVER_RS_ENABLE_WAYLAND`) —
+  experimental, Chromium/Electron не покрывает. Оставлено на потом.
+- Фоновый ввод в окна `:0` без фокуса.
+- Мультипользовательский режим, удалённый доступ.
+
+## Архитектура
+
+```
+DSH ──MCP(stdio)──> computer-used (Go, один бинарь)
+                       ├─ policy  (mode, confirm, audit)
+                       ├─ backend "agent"  ──MCP(stdio)──> agent-desktop   (:99)
+                       └─ backend "user"   ──exec────────> grim/hyprctl/ydotool (:0)
+```
+
+Почему так:
+
+| Слой | Выбор | Причина |
+|---|---|---|
+| Семантика | `agent-desktop` 1.4.1 (уже стоит) | зрелый AT-SPI-снапшот с `@ref`, дисциплина «доставлено/не доставлено», 60 команд |
+| Пиксели `:0` | `grim` | работает с Hyprland без плагинов, проверено |
+| Окна `:0` | `hyprctl clients/workspaces/dispatch` | единственный авторитетный источник toplevel-ов на Hyprland |
+| Ввод `:0` | `ydotool` (uinput) | ядро, не зависит от композитора; `/dev/uinput` уже доступен на запись |
+| Ввод `:99` | XTest/AT-SPI внутри agent-desktop | X11-путь, полный |
+| Экран `:99` | Xvfb + openbox + своя dbus/AT-SPI | изоляция; своя шина нужна для AT-SPI |
+
+`cua-driver` (PyPI 0.73.7, бинарь `cua-driver mcp`) — опция на потом: его Hyprland-путь
+experimental, а Xwayland-путь не даёт ничего сверх нашего.
+
+## Политика доступа
+
+| Экран | Чтение | Ввод | По умолчанию |
+|---|---|---|---|
+| `:99` | да | да | `full` |
+| `:0` | да | по подтверждению | `read` |
+
+Режимы: `read` (только чтение), `confirm` (ввод требует `confirm=true` в аргументе),
+`full`. Каждое действие пишется в аудит-лог `~/.local/state/computer-use/audit.jsonl`.
+Стоп-кран: `computer-used stop` / env `CU_DISABLE=1`.
+
+## MCP-инструменты (v1)
+
+| Инструмент | Аргументы | Экраны |
+|---|---|---|
+| `screenshot` | `screen`, `window?` | оба |
+| `windows` | `screen` | оба |
+| `focus` | `screen`, `window` | оба |
+| `click` | `screen`, `x`, `y`, `button?` | оба |
+| `drag` | `screen`, `x1,y1,x2,y2` | оба |
+| `scroll` | `screen`, `dx`, `dy` | оба |
+| `type` | `screen`, `text` | оба |
+| `key` | `screen`, `combo` (например `ctrl+shift+t`) | оба |
+| `snapshot` | `screen`, `app?` | `:99` (v1) |
+| `find` | `screen`, `role?/name?/text?` | `:99` (v1) |
+| `click_ref` | `screen`, `ref` | `:99` (v1) |
+| `set_value` | `screen`, `ref`, `value` | `:99` (v1) |
+| `wait_for` | `screen`, `text?/window?/ms?` | оба |
+| `audit_tail` | `n?` | — |
+
+## Критерии готовности (проверяемые)
+
+1. `computer-used tools/list` → ≥12 инструментов, exit 0.
+2. `:99`: через MCP-вызовы открыть xterm, напечатать `echo hi > /tmp/agent-ok`, файл
+   существует и содержит `hi`.
+3. `:0`: `screenshot user` отдаёт PNG 3840x1080 (eDP-1 + HDMI-A-1 по 1920x1080), свежий
+   (меняется при движении на экране).
+4. `:0`: `windows user` отдаёт ≥4 окна с классами (`kitty`, `zen`, `code`).
+5. `:0` ввод при `mode=read` → `POLICY_DENIED`, запись в аудите.
+6. `go vet ./... && go test ./...` → exit 0.
+7. nixos-config: `nixos-rebuild build` → exit 0; после switch `systemctl --user is-active
+   agent-screen` → `active`; `DISPLAY=:99 xdpyinfo` → 1920x1080.
+
+## Срезы (slices)
+
+| # | Срез | Проверка |
+|---|---|---|
+| S1 | Спайк `:99` через `nix shell`: Xvfb + openbox + dbus + AT-SPI | `xdpyinfo`, `import -window root`, `agent-desktop snapshot --app xterm` |
+| S2 | Спайк `:0`: grim + hyprctl + ydotool | PNG, список окон, печать в фокус |
+| S3 | Скелет Go: policy, audit, `screenshot`, `windows` | unit-тесты + смоук на обоих экранах |
+| S4 | Ввод: click/drag/scroll/type/key на обоих экранах | смоук `:99` (xterm), `:0` (dry-run в режиме confirm) |
+| S5 | MCP-сервер stdio + регистрация в DSH | `tools/list`, реальный вызов агентом |
+| S6 | nix-модуль в nixos-config + rebuild | AC 7 |
+| S7 | Смоук на живых приложениях | AC 2–4 |
+
+## Журнал проверок
+
+| Дата | Команда | Результат |
+|---|---|---|
+| 2026-12-17 | `hyprctl monitors` с `XDG_RUNTIME_DIR=/run/user/1000` | exit 0, Hyprland 0.57.2, eDP-1 1920x1080 |
+| 2026-12-17 | `grim /tmp/real.png` | exit 0, PNG 1 МБ |
+| 2026-12-17 | `DISPLAY=:0 xdotool search --onlyvisible --name .` | 0 окон → приложения Wayland-native |
+| 2026-12-17 | `go vet ./... && go test ./... && go build` | exit 0, 16 инструментов, MCP-протокол зелёный |
+| 2026-12-17 | живой MCP stdio: initialize, tools/list, screenshot agent, windows user | 14 tools, content `['text','image']`, isError false |
+| 2026-12-17 | `:99` end-to-end: focus xterm → type `echo hi > /tmp/agent-ok` → key Return | `/tmp/agent-ok` = `hi` (AC 2) |
+| 2026-12-17 | `agent-core doctor` после регистрации MCP | `mcp-computer-use 14 ok`, exit 0 (на момент проверки было 14) |
+| 2026-12-17 | nixos-config: `./tools/ch/ch` + `nixos-rebuild build --flake .#asusfx506hc` | ИТОГ: OK, toplevel собран, юниты `agent-screen`/`ydotoold` в `default.target.wants` |
+| 2026-12-17 | собранный `agent-screen` вручную: `XDG_RUNTIME_DIR=/run/user/1000` | `:99` 1920x1080, `screenshot` 390 байт |
+| 2026-12-17 | `launch` zenity → `apps` → `snapshot --app zenity` → `set_value` → `key Return` | окно на шине `.zenity-wrapped`, дерево с `@ref`, значение `привет :99` записано, Return закрыл окно |
+| 2026-12-17 | `gofmt -l`, `go vet ./... && go test ./... && go build` | пусто, exit 0, 16 инструментов |
+| 2026-12-17 | утечка `:0` в `apps agent` (`.quickshell-wrapped`): скрипт поднимал dbus-daemon до `XDG_RUNTIME_DIR=$run` и без `DISPLAY=:99` → a11y-лаунчер сел на `/run/user/1000/at-spi/bus_0` | фикс: env перед dbus-daemon; `semanticEnv()` спрашивает адрес шины и пингует его на каждом вызове |
+| 2026-12-17 | `./tools/ch/ch` + `nixos-rebuild switch --flake .#asusfx506hc` | ИТОГ: OK, exit 0; юниты `agent-screen`/`ydotoold` active, сокеты `cu99/bus` и `cu99/at-spi/bus_99` на месте |
+| 2026-12-17 | на развёрнутом юните: `apps agent` → `[]`; `launch` zenity → `apps` (`.zenity-wrapped`) → `snapshot` → `set_value` «test :99» → `key Return` | проходит; первый `launch` сразу после старта юнита может не успеть зарегистрироваться — повторить через 2–3 с |
+| 2026-12-17 | `agent-core profile status` после чистки шаблона | «профиль и шаблон совпадают», status 18/0/0, doctor 16 ok |
+| 2026-12-17 | x11vnc в `agent-screen`: `127.0.0.1:5999` (localhost-only, `-nopw`, env без WAYLAND_*) | `ss`: LISTEN 127.0.0.1:5999; юнит active, `launch` zenity → `.zenity-wrapped` → `snapshot` ok |
+
+## Регистрация в DSH
+
+- `~/.agent/manifest/tools.yaml`: `computer-use` (`kind: link` →
+  `~/projects/computer-use/bin/computer-used`, `mcp: true`).
+- `~/.agent/agents/dsh/cordis.patch.yml.tmpl`: блок `mcp-computer-use`
+  (stdio, `computer-used mcp`, `toolLoading: on-demand`).
+- Применить: `agent-core sync` (render + симлинк в `~/.agent/bin`), проверить
+  `agent-core doctor`, перезапустить сервис DSH.
+- Инструменты: `apps` (список приложений на шине доступности) и `launch`
+  (запуск программы на `:99` с окружением экрана; без него приложение не
+  регистрируется на `bus_99`, и `snapshot` его не видит).
