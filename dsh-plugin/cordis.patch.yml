@@ -1,0 +1,4 @@
+- insert:
+    - id: computer-use
+      name: dsh-computer-use
+      inject: [ systemPrompt, webServer ]

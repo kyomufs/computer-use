@@ -48,8 +48,10 @@ go build -o bin/computer-used ./cmd/computer-used
 ## Зависимости
 
 Системные пакеты и юниты ставит `nixos-config` (`apps.agent.computerUse`):
-Xvfb, openbox, at-spi2-core, xdotool, wmctrl, imagemagick, ydotool, xterm;
-юнит `agent-screen` поднимает `:99`, `ydotoold` — приёмник ввода для `:0`.
+Xvfb, openbox, at-spi2-core, xdotool, wmctrl, imagemagick, ydotool, xterm,
+tigervnc (`vncviewer` для просмотра зеркала); юнит `agent-screen` поднимает
+`:99`, x11vnc (`-viewonly` на `127.0.0.1:5999`) и AT-SPI, `ydotoold` — приёмник
+ввода для `:0`.
 MCP-движок `agent-desktop` ставит `agent-core` (`~/.agent/bin/agent-desktop`).
 
 Приложения на `:99` запускай через `launch` (или с окружением экрана: `DISPLAY=:99`,
@@ -59,13 +61,64 @@ MCP-движок `agent-desktop` ставит `agent-core` (`~/.agent/bin/agent-
 туда не попадают, а `:0` не видит окна `:99`. Адрес шины сервер спрашивает у
 `org.a11y.Bus` на каждом вызове и пингует его; вывод запущенных программ —
 `~/.cache/computer-use/launch.log`. Смотреть экран агента глазами: `x11vnc` на
-`127.0.0.1:5999` (localhost, без пароля; подключайся VNC-клиентом к `:5999`).
+`127.0.0.1:5999` (localhost, без пароля, только просмотр `-viewonly`);
+в DSH зеркало открывается кнопкой **Agent screen** рядом с выбором модели
+(`vncviewer -ViewOnly -Shared 127.0.0.1:5999` в окне на `:0`, нужен
+пакет `vncviewer` из `tigervnc`).
 
 Активация (выполнено на хосте): `sudo nixos-rebuild switch --flake ~/.config/nixos-config#asusfx506hc`,
 user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH подхватил новую
 сборку `computer-used` и `preference: light`, перезапусти `agent-core.service`.
 Первый `launch` сразу после старта `agent-screen` может не успеть
 зарегистрироваться — повтори через 2–3 с.
+
+## Плагин для DSH (`dsh-plugin/`)
+
+`dsh-computer-use` — host + web-client плагин для DeepSeek Harness:
+
+- **Settings → Computer Use**: переключатель *Enable computer use* (при
+  выключении запись `mcp-computer-use` выключается через
+  `pluginManager.setPluginEnabled`, инструменты `mcp__computer-use__*`
+  скрываются из набора агента, кнопка в композере исчезает), статус
+  `agent-screen.service`, `ydotoold.service`, сокета `:99`, зеркала
+  `127.0.0.1:5999` и сессии `:0`, проверка 16 команд с путями, кнопка
+  **Open agent screen window**.
+- **Кнопка «Agent screen»** в композере рядом с выбором модели:
+  `POST /computer-use/view` открывает `vncviewer` на `:0` (view-only; при
+  выключенном computer-use вернёт 409).
+- **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
+  `:0` — только для Wayland-native задач или по явной просьбе пользователя».
+- **ToolMap**: строка `Computer-use (desktop)` с `mcp__computer-use__*`.
+- Маршруты (только owner): `GET /computer-use/status`,
+  `POST /computer-use/view`.
+
+Установка в профиль DSH:
+
+1. В `~/.agent/agents/dsh/package.json` (шаблон): зависимость
+   `dsh-computer-use: file:/home/kyomufs/projects/computer-use/dsh-plugin` и
+   бандл `dsh-computer-use`.
+2. В `cordis.patch.yml.tmpl` — только config-override:
+   `- id: computer-use`, `name: dsh-computer-use`, `config: {enabled: true}`.
+   Строку с `id: computer-use` в `insert` шаблона добавлять **нельзя**:
+   запись вставляет сам бандл, а двойное объявление ломает запись настроек
+   (`Configuration for "computer-use" is overridden by a home patch...`).
+3. `agent-core profile sync`, `agent-core render`; сверить
+   `agent-core plan` и `agent-core profile status` (exit 0).
+
+Особенности реализации:
+
+- `pluginManager.listPlugins()` отдаёт Loader-id вида
+  `include:mcp-computer-use`, поэтому запись ищется по
+  `patchId === 'mcp-computer-use'` (с откатом на `entryId === 'include:'+id`).
+- Слушать `loader/volatile-update` нужно на том же fiber-ctx (`ctx.on`), иначе
+  Loader не уведомляет слушателя.
+- Вызов `pluginManager.setPluginEnabled()` из обработчика идёт внутри
+  HMR-транзакции; плагин выходит из неё через `hmr.executing.exit(...)` (иначе
+  `HMR transactions cannot be nested`). На хосте без HMR включение ранее
+  выключенной MCP-записи может примениться только после перезапуска DSH.
+- `agent-core render` перезаписывает live-конфиг из шаблона (с `.bak-*`);
+  после ручных переключений в UI live-конфиг может разойтись с шаблоном —
+  тогда `agent-core plan` покажет расхождение.
 
 ## Проверки
 

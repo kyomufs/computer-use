@@ -116,6 +116,12 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
 | 2026-12-17 | на развёрнутом юните: `apps agent` → `[]`; `launch` zenity → `apps` (`.zenity-wrapped`) → `snapshot` → `set_value` «test :99» → `key Return` | проходит; первый `launch` сразу после старта юнита может не успеть зарегистрироваться — повторить через 2–3 с |
 | 2026-12-17 | `agent-core profile status` после чистки шаблона | «профиль и шаблон совпадают», status 18/0/0, doctor 16 ok |
 | 2026-12-17 | x11vnc в `agent-screen`: `127.0.0.1:5999` (localhost-only, `-nopw`, env без WAYLAND_*) | `ss`: LISTEN 127.0.0.1:5999; юнит active, `launch` zenity → `.zenity-wrapped` → `snapshot` ok |
+| 2026-12-23 | плагин `dsh-computer-use`: `node --check index.js client.js` | exit 0 |
+| 2026-12-23 | unit-тест host-плагина (секция промпта, guard, статус, маршруты, toggle) | ok |
+| 2026-12-23 | temp DSH `:3099` + Playwright: Settings → Computer Use toggle OFF → ON | OFF: `mcp-computer-use` enabled:false, бейдж disabled, кнопка в композере скрыта, `POST /computer-use/view` 409; ON: enabled:true, кнопка снова видна; `GET /computer-use/status` 200, checks 5/5, commands 16; ToolMap содержит `Computer-use (desktop)`; кнопка «Open agent screen window» открыла `vncviewer` (pid 53122) |
+| 2026-12-23 | `agent-core profile sync` + `agent-core render` + `agent-core plan` / `profile status` | render exit 0 (бэкап `.bak-1798050366`), plan exit 0 «изменений нет», profile status exit 0 |
+| 2026-12-23 | nixos-config: `./tools/ch/ch index`, `ch`, `ch --full`, `nixos-rebuild build --flake .#asusfx506hc --option substituters cache.nixos.org` | exit 0; юнит `agent-screen` получил `-viewonly` в модуле, system-профиль переключён (`vncviewer` в `/run/current-system/sw/bin`) |
+| 2026-12-23 | `home-manager-kyomufs.service` при switch | упал: дрейф `~/.config/user-dirs.dirs` (XDG_PROJECTS_DIR=`$HOME/projects` vs HM `~/Projects`); вне задачи, не правилось; агентский `agent-screen` остался старым до фикса HM |
 
 ## Регистрация в DSH
 
@@ -128,3 +134,14 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
 - Инструменты: `apps` (список приложений на шине доступности) и `launch`
   (запуск программы на `:99` с окружением экрана; без него приложение не
   регистрируется на `bus_99`, и `snapshot` его не видит).
+
+- Плагин `dsh-computer-use` (`dsh-plugin/`): в шаблоне профиля — только
+  config-override `id: computer-use`; саму запись вставляет бандл
+  `dsh-computer-use` (`~/.agent/agents/dsh/package.json`). `agent-core profile
+  sync` + `agent-core render`. Клиент: Settings → Computer Use + кнопка
+  «Agent screen» в `conversation.input.right`; host: `systemPrompt.section`,
+  `tools.guard`, `pluginManager.setPluginEnabled` (через
+  `hmr.executing.exit`), маршруты `/computer-use/status` и
+  `/computer-use/view`.
+- ToolMap: строка `Computer-use (desktop)` → `mcp__computer-use__*`.
+
