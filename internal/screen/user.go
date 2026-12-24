@@ -64,13 +64,156 @@ func detectHyprSig(runtime string) string {
 	return cs[0].name
 }
 
-func (u *User) Screenshot() ([]byte, string, error) {
-	path := shotPath("user")
-	if _, err := run(u.env, 15*time.Second, "grim", path); err != nil {
-		return nil, "", err
+func (u *User) Screenshot(opts ScreenshotOptions) (ScreenshotResult, error) {
+	if opts.WindowID != "" && opts.Region != nil {
+		return ScreenshotResult{}, fmt.Errorf("%w: window_id и region взаимоисключающие", ErrInvalidArgument)
 	}
-	b, err := os.ReadFile(path)
-	return b, path, err
+	if opts.Region != nil && (opts.Region.W <= 0 || opts.Region.H <= 0) {
+		return ScreenshotResult{}, fmt.Errorf("%w: region: w и h должны быть > 0", ErrInvalidArgument)
+	}
+	displays, err := u.Displays()
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	if len(displays) == 0 {
+		return ScreenshotResult{}, fmt.Errorf("screenshot: экран user не содержит мониторов")
+	}
+
+	kind := "screen"
+	var target Rect
+	var d *Display
+	var win *Window
+	fullScreen := false
+	switch {
+	case opts.WindowID != "":
+		wins, err := u.Windows()
+		if err != nil {
+			return ScreenshotResult{}, err
+		}
+		for i := range wins {
+			if strings.EqualFold(wins[i].ID, opts.WindowID) {
+				win = &wins[i]
+				break
+			}
+		}
+		if win == nil {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не найдено", ErrWindowNotFound, opts.WindowID)
+		}
+		if !win.Visible || win.Minimized || win.W <= 0 || win.H <= 0 || !win.OnScreen {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q скрыто/свёрнуто/вне экрана", ErrWindowNotVisible, opts.WindowID)
+		}
+		d = BestDisplayForWindow(displays, *win, win.Monitor)
+		if d == nil {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не пересекается ни с одним монитором", ErrWindowNotVisible, opts.WindowID)
+		}
+		if opts.DisplayID != nil && *opts.DisplayID != d.ID {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q находится на мониторе %d (%s), а не на %d", ErrInvalidArgument, opts.WindowID, d.ID, d.Name, *opts.DisplayID)
+		}
+		clipped, ok := ClipRect(win.Rect, d.Rect)
+		if !ok {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не пересекается с монитором %q", ErrWindowNotVisible, opts.WindowID, d.Name)
+		}
+		target, kind = clipped, "window"
+	case opts.Region != nil:
+		if opts.DisplayID != nil {
+			dd, err := DisplayByID(displays, *opts.DisplayID)
+			if err != nil {
+				return ScreenshotResult{}, err
+			}
+			if !RectContains(dd.Rect, *opts.Region) {
+				return ScreenshotResult{}, fmt.Errorf("%w: регион %+v вне монитора %q %+v", ErrRegionOutOfBounds, *opts.Region, dd.Name, dd.Rect)
+			}
+			d = &dd
+		} else {
+			dd, err := DisplayForRegion(displays, *opts.Region)
+			if err != nil {
+				return ScreenshotResult{}, err
+			}
+			d = &dd
+		}
+		target, kind = *opts.Region, "region"
+	case opts.DisplayID != nil:
+		dd, err := DisplayByID(displays, *opts.DisplayID)
+		if err != nil {
+			return ScreenshotResult{}, err
+		}
+		d = &dd
+		target, kind = dd.Rect, "display"
+	default:
+		fullScreen = true
+		target, kind = UnionRects(displayRects(displays)...), "screen"
+	}
+
+	src := shotPath("user-src")
+	var crop *Rect
+	if fullScreen {
+		if _, err := run(u.env, 15*time.Second, "grim", src); err != nil {
+			os.Remove(src)
+			return ScreenshotResult{}, err
+		}
+	} else {
+		pixel, err := LogicalToPixel(*d, target)
+		if err != nil {
+			return ScreenshotResult{}, err
+		}
+		crop = &pixel
+		if _, err := run(u.env, 15*time.Second, "grim", "-o", d.Name, src); err != nil {
+			os.Remove(src)
+			return ScreenshotResult{}, err
+		}
+	}
+	pngBytes, finalPath, size, err := saveScreenshot("user", src, crop)
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	meta := ScreenshotMeta{
+		Path: finalPath, Screen: "user", Kind: kind, CoordinateSpace: "logical",
+		SourceRectLogical: target, ImagePx: size,
+	}
+	if fullScreen {
+		meta.Monitor = "all"
+		if len(displays) > 0 {
+			scale, transform := displays[0].Scale, displays[0].Transform
+			if scale <= 0 {
+				scale = 1
+			}
+			same := true
+			for _, dd := range displays[1:] {
+				if dd.Scale != scale || dd.Transform != transform {
+					same = false
+					break
+				}
+			}
+			if same {
+				meta.Scale, meta.Transform = scale, transform
+			}
+		}
+	} else {
+		meta.DisplayID = &d.ID
+		meta.Monitor = d.Name
+		meta.Scale = d.Scale
+		if meta.Scale <= 0 {
+			meta.Scale = 1
+		}
+		meta.Transform = d.Transform
+	}
+	if win != nil {
+		meta.WindowID = win.ID
+		meta.OccludedBy = append([]string(nil), win.OccludedBy...)
+		meta.Occluded = len(win.OccludedBy) > 0
+		if meta.Occluded {
+			meta.Warnings = append(meta.Warnings, "occluded")
+		}
+	}
+	return ScreenshotResult{PNG: pngBytes, Meta: meta}, nil
+}
+
+func displayRects(displays []Display) []Rect {
+	out := make([]Rect, 0, len(displays))
+	for _, d := range displays {
+		out = append(out, d.Rect)
+	}
+	return out
 }
 
 // Displays возвращает мониторы Hyprland в логических координатах.

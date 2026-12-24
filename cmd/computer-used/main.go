@@ -87,7 +87,7 @@ func main() {
 				fmt.Fprintf(os.Stderr, "write image: %v\n", err)
 				os.Exit(1)
 			}
-			fmt.Printf("[image %d bytes -> %s]\n", len(res.Image), path)
+			fmt.Fprintf(os.Stderr, "[image %d bytes -> %s]\n", len(res.Image), path)
 			_ = base64.StdEncoding
 		}
 	default:

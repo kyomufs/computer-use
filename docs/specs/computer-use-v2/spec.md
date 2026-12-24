@@ -214,12 +214,12 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | План пересмотрен по решению пользователя (m03407): OCR исключён, фолбэк — screenshot → vision/modlens → window-relative click | `git status --short` → только `?? docs/specs/` (код v1 не изменялся) |
 | S1: расширены модели `Rect/Display/Window`/`Capabilities`, добавлены `Displays()`/`Capabilities()` и парсеры `wmctrl`/`xdpyinfo`/`hyprctl`; `windows` отдаёт geometry/display/scale/transform/visible/minimized/focus/z_hint/occluded_by; добавлены тулы `displays` и `capabilities` (всего 18) | `gofmt -w ...`, `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; CLI-пробы `displays`/`capabilities`/`windows user`/`windows agent` exit 0 |
 | S1 e2e на `:99`: запущен xterm-зонд, окно найдено с `display_id=0, monitor=screen0, scale=1, on_screen=true, visible=true, minimized=false, pid=10436, z_hint=0, z_source=wmctrl_order`, geometry 484x316 в точке 102,144; зонд завершён | `go run ./cmd/computer-used call launch ...` exit 0; `go run ./cmd/computer-used call windows '{"screen":"agent"}'` exit 0; `kill 10436` |
+| S2: `ScreenshotOptions`/`ScreenshotMeta`, `internal/screen/coords.go` (scale/transform/несколько мониторов/отрицательные x), Go-кроп PNG, `window_screenshot` + расширенный `screenshot` с `path`/`coordinate_space`/`source_rect_logical`/`image_px`/`monitor`/`scale`/`transform`/`occluded`; ошибки `INVALID_ARGUMENT`/`REGION_OUT_OF_BOUNDS`/`WINDOW_NOT_FOUND`; всего 19 тулов | `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; `./scripts/e2e-99.sh` exit 0: window 484x316, region 484x316, display+region 200x100, full 1920x1080, PNG-размеры совпали с метаданными; `window_screenshot` на `:0` (окно code 1880x1021, `occluded:true`, `occluded_by:["0x643e43fad760"]`) exit 0 |
 
 ### Doing
-- S1 завершён; переход к S2.
+- S2 завершён; переход к S3.
 
 ### Next
-- S2: координатные преобразования и адресный screenshot/window_screenshot.
 - S3: фокус/проверка + window-relative ввод + фикс `ydotool`.
 - S4–S5: user AT-SPI + user launch.
 - S6–S7: lease/batch, документация/плагин, сборка/деплой/проверка.
@@ -261,3 +261,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | 2026-12-24 | `go run ./cmd/computer-used call displays '{"screen":"user"}'` (2 монитора), `... displays '{"screen":"agent"}'` (screen0 1920x1080), `... capabilities` user/agent, `... windows '{"screen":"user"}'` | 0 |
 | 2026-12-24 | `go run ./cmd/computer-used call launch '{"screen":"agent","command":"xterm","args":["-class","CUProbe","-title","CUProbe Window","-geometry","80x24+100+100"]}'`; `... call windows '{"screen":"agent"}'`; `kill 10436` | 0 |
 | 2026-12-24 | `go run ./cmd/computer-used tools \| python3 ...` → 18 тулов, включая `displays`, `capabilities` | 0 |
+| 2026-12-24 | `gofmt -w ... && go test ./...` (S2, после исправления двух тестовых ожиданий) | 0 |
+| 2026-12-24 | `go vet ./...` (S2) | 0 |
+| 2026-12-24 | `./scripts/e2e-99.sh` (S2: окно/область/выход/полный экран + ошибки валидации; xterm-зонд убран в trap) | 0 |
+| 2026-12-24 | `computer-used call window_screenshot '{"screen":"user","window_id":"0x643e441b2ab0"}'` и `... screenshot '{"screen":"user","display":0,"region":{"x":20,"y":49,"w":300,"h":200}}'` | 0 |

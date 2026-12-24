@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 
 // Backend — общий интерфейс экрана.
 type Backend interface {
-	Screenshot() ([]byte, string, error)
+	Screenshot(opts screen.ScreenshotOptions) (screen.ScreenshotResult, error)
 	Displays() ([]screen.Display, error)
 	Capabilities() (screen.Capabilities, error)
 	Windows() ([]screen.Window, error)
@@ -146,6 +147,75 @@ func flag(args map[string]any, key string) bool {
 	return b
 }
 
+func intValue(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	}
+	return 0, false
+}
+
+func intArg(args map[string]any, key string) (int, bool, error) {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return 0, false, nil
+	}
+	n, ok := intValue(v)
+	if !ok {
+		return 0, false, fmt.Errorf("%w: %s должно быть целым числом", screen.ErrInvalidArgument, key)
+	}
+	return n, true, nil
+}
+
+func screenshotOptions(args map[string]any) (screen.ScreenshotOptions, error) {
+	var opts screen.ScreenshotOptions
+	opts.WindowID = str(args, "window_id")
+	if raw, ok := args["region"]; ok && raw != nil {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return opts, fmt.Errorf("%w: region должно быть объектом {x,y,w,h}", screen.ErrInvalidArgument)
+		}
+		vals := map[string]int{}
+		for _, k := range []string{"x", "y", "w", "h"} {
+			n, present, err := intArg(m, k)
+			if err != nil {
+				return opts, err
+			}
+			if !present {
+				return opts, fmt.Errorf("%w: region.%s обязателен", screen.ErrInvalidArgument, k)
+			}
+			vals[k] = n
+		}
+		if vals["w"] <= 0 || vals["h"] <= 0 {
+			return opts, fmt.Errorf("%w: region: w и h должны быть > 0", screen.ErrInvalidArgument)
+		}
+		r := screen.Rect{X: vals["x"], Y: vals["y"], W: vals["w"], H: vals["h"]}
+		opts.Region = &r
+	}
+	if id, present, err := intArg(args, "display"); err != nil {
+		return opts, err
+	} else if present {
+		opts.DisplayID = &id
+	}
+	if opts.WindowID != "" && opts.Region != nil {
+		return opts, fmt.Errorf("%w: window_id и region взаимоисключающие", screen.ErrInvalidArgument)
+	}
+	return opts, nil
+}
+
 func screenEnum() map[string]any {
 	return map[string]any{"type": "string", "enum": []string{"agent", "user"}, "description": "agent = :99 (песочница агента), user = :0 (реальный экран)"}
 }
@@ -159,18 +229,55 @@ func (a *App) Tools() []Tool {
 	return []Tool{
 		{
 			Name:        "screenshot",
-			Description: "Снимок экрана целиком (PNG). agent — Xvfb :99, user — все мониторы Hyprland (grim).",
-			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
+			Description: "Снимок экрана (PNG) + JSON-метаданные: path (локальный PNG для vision/modlens), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o.",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
+				"region": map[string]any{"type": "object", "properties": map[string]any{
+					"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
+					"w": map[string]any{"type": "integer"}, "h": map[string]any{"type": "integer"},
+				}, "required": []string{"x", "y", "w", "h"}, "description": "Логический прямоугольник на экране"},
+				"display": map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
+			}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
 				if err != nil {
 					return Result{}, err
 				}
-				png, path, err := b.Screenshot()
+				opts, err := screenshotOptions(args)
 				if err != nil {
 					return Result{}, err
 				}
-				return Result{Text: "screenshot: " + path, Image: png}, nil
+				res, err := b.Screenshot(opts)
+				if err != nil {
+					return Result{}, err
+				}
+				j, _ := json.MarshalIndent(res.Meta, "", "  ")
+				return Result{Text: string(j), Image: res.PNG, Data: res.Meta}, nil
+			},
+		},
+		{
+			Name:        "window_screenshot",
+			Description: "Снимок конкретного окна (PNG) + JSON-метаданные (path, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Результат path пригоден для vision/modlens.",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows"},
+			}, "required": []string{"screen", "window_id"}},
+			Run: func(a *App, args map[string]any) (Result, error) {
+				b, err := a.backend(str(args, "screen"))
+				if err != nil {
+					return Result{}, err
+				}
+				windowID := str(args, "window_id")
+				if strings.TrimSpace(windowID) == "" {
+					return Result{}, fmt.Errorf("%w: window_id обязателен", screen.ErrInvalidArgument)
+				}
+				res, err := b.Screenshot(screen.ScreenshotOptions{WindowID: windowID})
+				if err != nil {
+					return Result{}, err
+				}
+				j, _ := json.MarshalIndent(res.Meta, "", "  ")
+				return Result{Text: string(j), Image: res.PNG, Data: res.Meta}, nil
 			},
 		},
 		{

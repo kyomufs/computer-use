@@ -108,13 +108,95 @@ func queryATSPIAddress(bus string) string {
 	return strings.TrimSpace(s[i+1 : j])
 }
 
-func (a *Agent) Screenshot() ([]byte, string, error) {
-	path := shotPath("agent")
-	if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", "root", path); err != nil {
-		return nil, "", err
+func (a *Agent) Screenshot(opts ScreenshotOptions) (ScreenshotResult, error) {
+	if opts.WindowID != "" && opts.Region != nil {
+		return ScreenshotResult{}, fmt.Errorf("%w: window_id и region взаимоисключающие", ErrInvalidArgument)
 	}
-	b, err := os.ReadFile(path)
-	return b, path, err
+	if opts.Region != nil && (opts.Region.W <= 0 || opts.Region.H <= 0) {
+		return ScreenshotResult{}, fmt.Errorf("%w: region: w и h должны быть > 0", ErrInvalidArgument)
+	}
+	displays, err := a.Displays()
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	if len(displays) == 0 {
+		return ScreenshotResult{}, fmt.Errorf("screenshot: экран agent не содержит мониторов")
+	}
+	d := displays[0]
+	if opts.DisplayID != nil && *opts.DisplayID != d.ID {
+		return ScreenshotResult{}, fmt.Errorf("%w: монитор с id %d не найден на экране agent", ErrInvalidArgument, *opts.DisplayID)
+	}
+
+	kind := "screen"
+	var target Rect
+	var win *Window
+	switch {
+	case opts.WindowID != "":
+		wins, err := a.Windows()
+		if err != nil {
+			return ScreenshotResult{}, err
+		}
+		for i := range wins {
+			if strings.EqualFold(wins[i].ID, opts.WindowID) {
+				win = &wins[i]
+				break
+			}
+		}
+		if win == nil {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не найдено", ErrWindowNotFound, opts.WindowID)
+		}
+		if !win.Visible || win.Minimized || win.W <= 0 || win.H <= 0 || !win.OnScreen {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q скрыто/свёрнуто/вне экрана", ErrWindowNotVisible, opts.WindowID)
+		}
+		clipped, ok := ClipRect(win.Rect, d.Rect)
+		if !ok {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не пересекается с монитором %q", ErrWindowNotVisible, opts.WindowID, d.Name)
+		}
+		target, kind = clipped, "window"
+	case opts.Region != nil:
+		if !RectContains(d.Rect, *opts.Region) {
+			return ScreenshotResult{}, fmt.Errorf("%w: регион %+v вне монитора %q %+v", ErrRegionOutOfBounds, *opts.Region, d.Name, d.Rect)
+		}
+		target, kind = *opts.Region, "region"
+	default:
+		target = d.Rect
+	}
+
+	pixel, err := LogicalToPixel(d, target)
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	src := shotPath("agent-src")
+	if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", "root", src); err != nil {
+		os.Remove(src)
+		return ScreenshotResult{}, err
+	}
+	crop := pixel
+	if kind == "screen" {
+		crop = pixel
+	}
+	pngBytes, finalPath, size, err := saveScreenshot("agent", src, &crop)
+	if err != nil {
+		return ScreenshotResult{}, err
+	}
+	scale := d.Scale
+	if scale <= 0 {
+		scale = 1
+	}
+	meta := ScreenshotMeta{
+		Path: finalPath, Screen: "agent", Kind: kind, CoordinateSpace: "logical",
+		SourceRectLogical: target, ImagePx: size,
+		DisplayID: &d.ID, Monitor: d.Name, Scale: scale, Transform: d.Transform,
+	}
+	if win != nil {
+		meta.WindowID = win.ID
+		meta.OccludedBy = append([]string(nil), win.OccludedBy...)
+		meta.Occluded = len(win.OccludedBy) > 0
+		if meta.Occluded {
+			meta.Warnings = []string{"occluded"}
+		}
+	}
+	return ScreenshotResult{PNG: pngBytes, Meta: meta}, nil
 }
 
 // Displays возвращает единственный экран Xvfb :99 по данным xdpyinfo.

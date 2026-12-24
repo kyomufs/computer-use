@@ -1,0 +1,173 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/kyomufs/computer-use/internal/screen"
+)
+
+type fakeBackend struct {
+	shotOpts   screen.ScreenshotOptions
+	shotResult screen.ScreenshotResult
+	shotErr    error
+}
+
+func (f *fakeBackend) Screenshot(opts screen.ScreenshotOptions) (screen.ScreenshotResult, error) {
+	f.shotOpts = opts
+	return f.shotResult, f.shotErr
+}
+func (f *fakeBackend) Displays() ([]screen.Display, error) { return nil, nil }
+func (f *fakeBackend) Capabilities() (screen.Capabilities, error) {
+	return screen.Capabilities{}, nil
+}
+func (f *fakeBackend) Windows() ([]screen.Window, error)              { return nil, nil }
+func (f *fakeBackend) Focus(id string) error                          { return nil }
+func (f *fakeBackend) Click(x, y int, button string) error            { return nil }
+func (f *fakeBackend) Drag(x1, y1, x2, y2 int) error                  { return nil }
+func (f *fakeBackend) Scroll(dx, dy int) error                        { return nil }
+func (f *fakeBackend) Type(text string) error                         { return nil }
+func (f *fakeBackend) Key(combo string) error                         { return nil }
+func (f *fakeBackend) Snapshot(app string) (any, error)               { return nil, nil }
+func (f *fakeBackend) Find(app, role, name, text string) (any, error) { return nil, nil }
+func (f *fakeBackend) ClickRef(ref string) error                      { return nil }
+func (f *fakeBackend) SetValue(ref, value string) error               { return nil }
+func (f *fakeBackend) Apps() (any, error)                             { return nil, nil }
+func (f *fakeBackend) Launch(name string, args []string) (int, error) { return 0, nil }
+
+func newTestApp(fake *fakeBackend) *App {
+	return &App{User: fake, Agent: fake}
+}
+
+func TestScreenshotOptionsValidation(t *testing.T) {
+	if _, err := screenshotOptions(map[string]any{
+		"window_id": "0x1",
+		"region":    map[string]any{"x": float64(0), "y": float64(0), "w": float64(10), "h": float64(10)},
+	}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("window_id+region must be INVALID_ARGUMENT, got %v", err)
+	}
+	if _, err := screenshotOptions(map[string]any{
+		"region": map[string]any{"x": float64(0), "y": float64(0), "w": float64(0), "h": float64(10)},
+	}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("zero w must be INVALID_ARGUMENT, got %v", err)
+	}
+	if _, err := screenshotOptions(map[string]any{
+		"region": map[string]any{"x": float64(0), "y": float64(0), "w": float64(1.5), "h": float64(10)},
+	}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("non-integer w must be INVALID_ARGUMENT, got %v", err)
+	}
+	if _, err := screenshotOptions(map[string]any{
+		"region": map[string]any{"x": float64(0), "y": float64(0), "w": float64(10)},
+	}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("missing h must be INVALID_ARGUMENT, got %v", err)
+	}
+	if _, err := screenshotOptions(map[string]any{"display": "main"}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("string display must be INVALID_ARGUMENT, got %v", err)
+	}
+	opts, err := screenshotOptions(map[string]any{
+		"region":  map[string]any{"x": json.Number("-5"), "y": float64(2), "w": int(30), "h": float64(40)},
+		"display": float64(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Region == nil || *opts.Region != (screen.Rect{X: -5, Y: 2, W: 30, H: 40}) {
+		t.Fatalf("region parse wrong: %+v", opts.Region)
+	}
+	if opts.DisplayID == nil || *opts.DisplayID != 1 {
+		t.Fatalf("display parse wrong: %v", opts.DisplayID)
+	}
+}
+
+func TestScreenshotToolReturnsMetadata(t *testing.T) {
+	var fake fakeBackend
+	fake.shotResult = screen.ScreenshotResult{
+		PNG: []byte{1, 2, 3},
+		Meta: screen.ScreenshotMeta{
+			Path: "/tmp/shot.png", Screen: "user", Kind: "window", CoordinateSpace: "logical",
+			SourceRectLogical: screen.Rect{X: 1, Y: 2, W: 30, H: 40},
+			ImagePx:           screen.ImageSize{W: 30, H: 40},
+			Monitor:           "eDP-1", Scale: 1, Transform: 0,
+		},
+	}
+	a := newTestApp(&fake)
+	res, err := a.RunTool("screenshot", map[string]any{
+		"screen": "user", "window_id": "0xabc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.shotOpts.WindowID != "0xabc" || fake.shotOpts.Region != nil || fake.shotOpts.DisplayID != nil {
+		t.Fatalf("opts not passed: %+v", fake.shotOpts)
+	}
+	if len(res.Image) != 3 {
+		t.Fatalf("image missing: %v", res.Image)
+	}
+	var meta screen.ScreenshotMeta
+	if err := json.Unmarshal([]byte(res.Text), &meta); err != nil {
+		t.Fatalf("metadata is not json: %v\n%s", err, res.Text)
+	}
+	if meta.Path != "/tmp/shot.png" || meta.ImagePx != (screen.ImageSize{W: 30, H: 40}) || meta.Kind != "window" {
+		t.Fatalf("metadata wrong: %+v", meta)
+	}
+}
+
+func TestWindowScreenshotTool(t *testing.T) {
+	var fake fakeBackend
+	fake.shotResult = screen.ScreenshotResult{
+		PNG:  []byte{9},
+		Meta: screen.ScreenshotMeta{Path: "/tmp/w.png", Screen: "agent", Kind: "window", CoordinateSpace: "logical", Scale: 1, WindowID: "0x1"},
+	}
+	a := newTestApp(&fake)
+	res, err := a.RunTool("window_screenshot", map[string]any{"screen": "agent", "window_id": "0x1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.shotOpts.WindowID != "0x1" || fake.shotOpts.Region != nil {
+		t.Fatalf("window_screenshot opts wrong: %+v", fake.shotOpts)
+	}
+	if !strings.Contains(res.Text, `"path": "/tmp/w.png"`) {
+		t.Fatalf("metadata text missing path: %s", res.Text)
+	}
+	if _, err := a.RunTool("window_screenshot", map[string]any{"screen": "agent"}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("missing window_id must be INVALID_ARGUMENT, got %v", err)
+	}
+}
+
+func TestScreenshotToolPropagatesErrors(t *testing.T) {
+	fake := fakeBackend{shotErr: screen.ErrWindowNotVisible}
+	a := newTestApp(&fake)
+	_, err := a.RunTool("window_screenshot", map[string]any{"screen": "user", "window_id": "0xdead"})
+	if !errors.Is(err, screen.ErrWindowNotVisible) {
+		t.Fatalf("expected WINDOW_NOT_VISIBLE, got %v", err)
+	}
+	fake.shotErr = nil
+	if _, err := a.RunTool("screenshot", map[string]any{
+		"screen":  "user",
+		"region":  map[string]any{"x": float64(0), "y": float64(0), "w": float64(10), "h": float64(10)},
+		"display": float64(7),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.shotOpts.DisplayID == nil || *fake.shotOpts.DisplayID != 7 || fake.shotOpts.Region == nil {
+		t.Fatalf("region/display opts wrong: %+v", fake.shotOpts)
+	}
+}
+
+func TestToolRegistryS2(t *testing.T) {
+	a := &App{}
+	names := map[string]bool{}
+	for _, name := range a.ToolNames() {
+		names[name] = true
+	}
+	if len(names) != 19 {
+		t.Fatalf("want 19 tools, got %d", len(names))
+	}
+	for _, want := range []string{"screenshot", "window_screenshot", "displays", "capabilities"} {
+		if !names[want] {
+			t.Fatalf("missing tool %q", want)
+		}
+	}
+}
