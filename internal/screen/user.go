@@ -1,7 +1,6 @@
 package screen
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,42 +73,34 @@ func (u *User) Screenshot() ([]byte, string, error) {
 	return b, path, err
 }
 
+// Displays возвращает мониторы Hyprland в логических координатах.
+func (u *User) Displays() ([]Display, error) {
+	out, err := run(u.env, 5*time.Second, "hyprctl", "monitors", "-j")
+	if err != nil {
+		return nil, err
+	}
+	return parseHyprlandMonitors(out)
+}
+
+func (u *User) Capabilities() (Capabilities, error) {
+	return Capabilities{
+		Screen: "user", Displays: true, Screenshot: true, Windows: true,
+		Focus: true, Input: true, Launch: false, Apps: false,
+		A11y: A11yCapability{
+			Available: false,
+			Reason:    "AT-SPI для экрана user ещё не реализован",
+			Hint:      "используй window_screenshot/screenshot и визуальный анализ",
+		},
+	}, nil
+}
+
 func (u *User) Windows() ([]Window, error) {
 	out, err := run(u.env, 5*time.Second, "hyprctl", "clients", "-j")
 	if err != nil {
 		return nil, err
 	}
-	var raw []struct {
-		Address   string `json:"address"`
-		Mapped    bool   `json:"mapped"`
-		Hidden    bool   `json:"hidden"`
-		Class     string `json:"class"`
-		Title     string `json:"title"`
-		At        []int  `json:"at"`
-		Size      []int  `json:"size"`
-		Workspace struct {
-			Name string `json:"name"`
-		} `json:"workspace"`
-		FocusHistoryID int `json:"focusHistoryID"`
-	}
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, fmt.Errorf("hyprctl clients -j: %w", err)
-	}
-	wins := make([]Window, 0, len(raw))
-	for _, r := range raw {
-		if !r.Mapped || r.Hidden {
-			continue
-		}
-		w := Window{ID: r.Address, App: r.Class, Title: r.Title, Workspace: r.Workspace.Name, Focused: r.FocusHistoryID == 0}
-		if len(r.At) == 2 {
-			w.X, w.Y = r.At[0], r.At[1]
-		}
-		if len(r.Size) == 2 {
-			w.W, w.H = r.Size[0], r.Size[1]
-		}
-		wins = append(wins, w)
-	}
-	return wins, nil
+	monitors, _ := u.Displays()
+	return parseHyprlandClients(out, monitors)
 }
 
 func (u *User) Focus(id string) error {

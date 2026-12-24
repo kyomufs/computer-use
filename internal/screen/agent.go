@@ -117,31 +117,89 @@ func (a *Agent) Screenshot() ([]byte, string, error) {
 	return b, path, err
 }
 
-func (a *Agent) Windows() ([]Window, error) {
-	out, err := run(a.baseEnv(), 5*time.Second, "wmctrl", "-l")
+// Displays возвращает единственный экран Xvfb :99 по данным xdpyinfo.
+func (a *Agent) Displays() ([]Display, error) {
+	out, err := run(a.baseEnv(), 5*time.Second, "xdpyinfo")
 	if err != nil {
 		return nil, err
 	}
+	return parseXdpyinfoDisplays(out)
+}
+
+func (a *Agent) Capabilities() (Capabilities, error) {
+	cap := Capabilities{
+		Screen: "agent", Displays: true, Screenshot: true, Windows: true,
+		Focus: true, Input: true, Launch: true,
+	}
+	if _, err := exec.LookPath("agent-desktop"); err != nil {
+		cap.A11y = A11yCapability{
+			Reason: "agent-desktop не найден в PATH",
+			Hint:   "установи agent-desktop (agent-core profile sync)",
+		}
+		return cap, nil
+	}
+	if _, err := a.atspiAddress(); err != nil {
+		cap.A11y = A11yCapability{
+			Reason: err.Error(),
+			Hint:   "проверь, что agent-screen запущен и AT-SPI-шина :99 отвечает",
+		}
+		return cap, nil
+	}
+	cap.A11y = A11yCapability{Available: true}
+	cap.Apps = true
+	return cap, nil
+}
+
+func (a *Agent) Windows() ([]Window, error) {
+	out, err := run(a.baseEnv(), 5*time.Second, "wmctrl", "-lpGx")
+	if err != nil {
+		return nil, err
+	}
+	wins := parseWmctrlList(out)
+
 	focusedID := ""
 	if f, err := run(a.baseEnv(), 3*time.Second, "xdotool", "getactivewindow"); err == nil {
 		focusedID = fmt.Sprintf("0x%08x", atoiHexOr(strings.TrimSpace(string(f)), 0))
 	}
-	wins := []Window{}
-	for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if ln == "" {
-			continue
-		}
-		// 0x0040000c  0 asusfx506hc agent-xterm
-		fields := strings.Fields(ln)
-		if len(fields) < 4 {
-			continue
-		}
-		id, desktop := fields[0], fields[1]
-		title := strings.Join(fields[3:], " ")
-		w := Window{ID: id, App: title, Title: title, Workspace: desktop, Focused: strings.EqualFold(id, focusedID)}
-		wins = append(wins, w)
+
+	displays, derr := a.Displays()
+	var d0 Display
+	if derr == nil && len(displays) > 0 {
+		d0 = displays[0]
+	} else {
+		d0 = Display{ID: 0, Name: "screen0", Scale: 1}
 	}
-	return wins, nil
+	for i := range wins {
+		wins[i].Focused = strings.EqualFold(wins[i].ID, focusedID)
+		wins[i].DisplayID = d0.ID
+		wins[i].Monitor = d0.Name
+		wins[i].Scale = d0.Scale
+		if wins[i].Scale <= 0 {
+			wins[i].Scale = 1
+		}
+		wins[i].Transform = d0.Transform
+		if len(displays) > 0 {
+			wins[i].OnScreen = wins[i].Rect.Intersects(d0.Rect)
+		} else {
+			wins[i].OnScreen = wins[i].W > 0 && wins[i].H > 0
+		}
+		wins[i].Minimized = false
+	}
+
+	order := make([]string, 0, len(wins))
+	source := "wmctrl_order"
+	if stack, err := run(a.baseEnv(), 3*time.Second, "xprop", "-root", "_NET_CLIENT_LIST_STACKING"); err == nil {
+		if ids := parseStackingOrder(stack); len(ids) > 0 {
+			order = ids
+			source = "net_client_list_stacking"
+		}
+	}
+	if len(order) == 0 {
+		for _, w := range wins {
+			order = append(order, w.ID)
+		}
+	}
+	return annotateStacking(wins, order, source, false), nil
 }
 
 func atoiHexOr(s string, def int) int {

@@ -42,8 +42,17 @@ func TestListAndPolicyDeny(t *testing.T) {
 		t.Fatalf("init: %v", init)
 	}
 	tools := list["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 16 {
-		t.Fatalf("want 16 tools, got %d", len(tools))
+	if len(tools) != 18 {
+		t.Fatalf("want 18 tools, got %d", len(tools))
+	}
+	names := map[string]bool{}
+	for _, it := range tools {
+		names[it.(map[string]any)["name"].(string)] = true
+	}
+	for _, want := range []string{"displays", "capabilities", "windows", "screenshot"} {
+		if !names[want] {
+			t.Fatalf("tools/list не содержит %q", want)
+		}
 	}
 	res := call["result"].(map[string]any)
 	if res["isError"] != true {

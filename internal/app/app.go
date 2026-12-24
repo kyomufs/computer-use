@@ -16,6 +16,8 @@ import (
 // Backend — общий интерфейс экрана.
 type Backend interface {
 	Screenshot() ([]byte, string, error)
+	Displays() ([]screen.Display, error)
+	Capabilities() (screen.Capabilities, error)
 	Windows() ([]screen.Window, error)
 	Focus(id string) error
 	Click(x, y int, button string) error
@@ -173,7 +175,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "windows",
-			Description: "Список окон: id, app/class, title, workspace, геометрия, focused.",
+			Description: "Список окон: id, app/class, title, workspace, геометрия (rect в логических координатах), display/monitor, scale, transform, on_screen/visible/minimized/focused/floating/fullscreen, pid, z_hint/z_source, occluded_by.",
 			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
@@ -186,6 +188,40 @@ func (a *App) Tools() []Tool {
 				}
 				j, _ := json.MarshalIndent(wins, "", "  ")
 				return Result{Text: string(j), Data: wins}, nil
+			},
+		},
+		{
+			Name:        "displays",
+			Description: "Мониторы экрана: id, name, логические координаты rect/x/y/width/height, физические physical_width/physical_height, scale, transform, focused. Для :0 — Hyprland monitors, для :99 — Xvfb (xdpyinfo).",
+			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
+			Run: func(a *App, args map[string]any) (Result, error) {
+				b, err := a.backend(str(args, "screen"))
+				if err != nil {
+					return Result{}, err
+				}
+				displays, err := b.Displays()
+				if err != nil {
+					return Result{}, err
+				}
+				j, _ := json.MarshalIndent(displays, "", "  ")
+				return Result{Text: string(j), Data: displays}, nil
+			},
+		},
+		{
+			Name:        "capabilities",
+			Description: "Возможности экрана: displays, screenshot, windows, focus, input, a11y (available/reason/hint), apps, launch. Помогает агенту выбрать доступный путь (AT-SPI или скриншоты/vision).",
+			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
+			Run: func(a *App, args map[string]any) (Result, error) {
+				b, err := a.backend(str(args, "screen"))
+				if err != nil {
+					return Result{}, err
+				}
+				cap, err := b.Capabilities()
+				if err != nil {
+					return Result{}, err
+				}
+				j, _ := json.MarshalIndent(cap, "", "  ")
+				return Result{Text: string(j), Data: cap}, nil
 			},
 		},
 		{

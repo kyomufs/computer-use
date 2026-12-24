@@ -15,17 +15,86 @@ import (
 // ErrUnsupported — операция не поддерживается этим экраном.
 var ErrUnsupported = errors.New("UNSUPPORTED")
 
-// Window — окно на экране.
+// Rect — прямоугольник в логических координатах композитора.
+type Rect struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// Intersects сообщает, есть ли у прямоугольников общая площадь.
+func (r Rect) Intersects(o Rect) bool {
+	return r.W > 0 && r.H > 0 && o.W > 0 && o.H > 0 &&
+		r.X < o.X+o.W && o.X < r.X+r.W &&
+		r.Y < o.Y+o.H && o.Y < r.Y+r.H
+}
+
+// Display — монитор (выход) экрана. Rect/X/Y/Width/Height — логические;
+// PhysicalWidth/PhysicalHeight — физические пиксели режима.
+type Display struct {
+	ID             int     `json:"id"`
+	Name           string  `json:"name"`
+	Description    string  `json:"description,omitempty"`
+	Rect           Rect    `json:"rect"`
+	X              int     `json:"x"`
+	Y              int     `json:"y"`
+	Width          int     `json:"width"`
+	Height         int     `json:"height"`
+	PhysicalWidth  int     `json:"physical_width"`
+	PhysicalHeight int     `json:"physical_height"`
+	Scale          float64 `json:"scale"`
+	Transform      int     `json:"transform"`
+	Primary        bool    `json:"primary,omitempty"`
+	Focused        bool    `json:"focused,omitempty"`
+}
+
+// Window — окно на экране. Старые поля x/y/w/h сохранены для совместимости;
+// rect дублирует их в логических координатах.
 type Window struct {
-	ID        string `json:"id"`
-	App       string `json:"app,omitempty"`
-	Title     string `json:"title"`
-	Workspace string `json:"workspace,omitempty"`
-	X         int    `json:"x"`
-	Y         int    `json:"y"`
-	W         int    `json:"w"`
-	H         int    `json:"h"`
-	Focused   bool   `json:"focused,omitempty"`
+	ID         string   `json:"id"`
+	App        string   `json:"app,omitempty"`
+	Title      string   `json:"title"`
+	Workspace  string   `json:"workspace,omitempty"`
+	X          int      `json:"x"`
+	Y          int      `json:"y"`
+	W          int      `json:"w"`
+	H          int      `json:"h"`
+	Rect       Rect     `json:"rect"`
+	Focused    bool     `json:"focused,omitempty"`
+	DisplayID  int      `json:"display_id"`
+	Monitor    string   `json:"monitor,omitempty"`
+	Scale      float64  `json:"scale,omitempty"`
+	Transform  int      `json:"transform,omitempty"`
+	OnScreen   bool     `json:"on_screen"`
+	Visible    bool     `json:"visible"`
+	Minimized  bool     `json:"minimized"`
+	Floating   bool     `json:"floating,omitempty"`
+	Fullscreen bool     `json:"fullscreen,omitempty"`
+	PID        int      `json:"pid,omitempty"`
+	ZHint      int      `json:"z_hint"`
+	ZSource    string   `json:"z_source"`
+	OccludedBy []string `json:"occluded_by,omitempty"`
+}
+
+// A11yCapability — доступность семантического слоя AT-SPI на экране.
+type A11yCapability struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	Hint      string `json:"hint,omitempty"`
+}
+
+// Capabilities — что умеет бэкенд экрана.
+type Capabilities struct {
+	Screen     string         `json:"screen"`
+	Displays   bool           `json:"displays"`
+	Screenshot bool           `json:"screenshot"`
+	Windows    bool           `json:"windows"`
+	Focus      bool           `json:"focus"`
+	Input      bool           `json:"input"`
+	A11y       A11yCapability `json:"a11y"`
+	Apps       bool           `json:"apps"`
+	Launch     bool           `json:"launch"`
 }
 
 // run выполняет команду с окружением и таймаутом, возвращает stdout.
