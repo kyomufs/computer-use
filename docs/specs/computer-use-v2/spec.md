@@ -215,12 +215,12 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | S1: расширены модели `Rect/Display/Window`/`Capabilities`, добавлены `Displays()`/`Capabilities()` и парсеры `wmctrl`/`xdpyinfo`/`hyprctl`; `windows` отдаёт geometry/display/scale/transform/visible/minimized/focus/z_hint/occluded_by; добавлены тулы `displays` и `capabilities` (всего 18) | `gofmt -w ...`, `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; CLI-пробы `displays`/`capabilities`/`windows user`/`windows agent` exit 0 |
 | S1 e2e на `:99`: запущен xterm-зонд, окно найдено с `display_id=0, monitor=screen0, scale=1, on_screen=true, visible=true, minimized=false, pid=10436, z_hint=0, z_source=wmctrl_order`, geometry 484x316 в точке 102,144; зонд завершён | `go run ./cmd/computer-used call launch ...` exit 0; `go run ./cmd/computer-used call windows '{"screen":"agent"}'` exit 0; `kill 10436` |
 | S2: `ScreenshotOptions`/`ScreenshotMeta`, `internal/screen/coords.go` (scale/transform/несколько мониторов/отрицательные x), Go-кроп PNG, `window_screenshot` + расширенный `screenshot` с `path`/`coordinate_space`/`source_rect_logical`/`image_px`/`monitor`/`scale`/`transform`/`occluded`; ошибки `INVALID_ARGUMENT`/`REGION_OUT_OF_BOUNDS`/`WINDOW_NOT_FOUND`; всего 19 тулов | `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; `./scripts/e2e-99.sh` exit 0: window 484x316, region 484x316, display+region 200x100, full 1920x1080, PNG-размеры совпали с метаданными; `window_screenshot` на `:0` (окно code 1880x1021, `occluded:true`, `occluded_by:["0x643e43fad760"]`) exit 0 |
+| S3: `WindowSelector` (`window_id`/`title`/`app`) и `focus_window` (+ совместимый `focus`), проверка фокуса через `xdotool getactivewindow`/`wmctrl` на `:99` и `hyprctl activewindow` на `:0`, мьютекс ввода на экран, `window_id` в `click/drag/scroll/type/key` с window-relative координатами и ошибками `OUT_OF_BOUNDS`/`FOCUS_FAILED`/`FOCUS_MISMATCH`; на `:0` `MovePointer` переведён на шаги ≤25 px с обратной связью по `hyprctl cursorpos`, а `withUSLayout` временно переключает клавиатуры Hyprland на US и возвращает исходную раскладку; всего 20 тулов | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `./scripts/e2e-99.sh` exit 0 ×3; `./scripts/e2e-user.sh` exit 0 ×2 |
 
 ### Doing
-- S2 завершён; переход к S3.
+- S3 завершён; переход к S4.
 
 ### Next
-- S3: фокус/проверка + window-relative ввод + фикс `ydotool`.
 - S4–S5: user AT-SPI + user launch.
 - S6–S7: lease/batch, документация/плагин, сборка/деплой/проверка.
 
@@ -232,10 +232,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | file:line | symptom | risk | where |
 | --- | --- | --- | --- |
 | `internal/app/app.go:124-130` | `audit()` пишет все `args` как есть, включая `type.text`/`set_value.value` | секреты/пароли в `audit.jsonl`; отдельная задача на редакцию/хэш | вне scope v2 |
-| `internal/screen/user.go:123-129` | `Click` двигает `ydotool mousemove -a -x/y`; в прошлой проверке курсор оказался ~2× от цели (запрос 410,290 → cursor 821,581) | window-relative клики мимо цели | включается в S3 (обязательный фикс), запись здесь для истории |
 | `internal/screen/user.go:173-180` | `User.Snapshot/Find/Apps/Launch` возвращают `ErrUnsupported`, хотя пользовательская AT-SPI-шина отвечает | агент не использует семантику/launch на `:0` | закрывается S4/S5 |
-| `internal/screen/user.go:85-112` | `Windows()` отфильтровывает `!Mapped || Hidden`, теряя minimized/visible-on-other-workspace и не отдавая `visible/monitor/focusHistoryID` | агент не понимает, где окно и перекрыто ли оно | закрывается S1/S3 |
-| `internal/screen/agent.go:122-159` | `Agent.Windows()` не заполняет `X,Y,W,H`, `Focused` работает, но нет `on_screen/minimized/z`; `wmctrl -l` без геометрии | window-relative ввод на `:99` невозможен | закрывается S1/S3 |
 
 ## Research
 
@@ -248,6 +245,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | `grim -g '343,49 1234x1021'` создаёт PNG ровно 1234x1021 | локальный probe | 2026-12-24 | grim | high |
 | `tesseract`, `xprop`, `xwininfo` отсутствуют в текущем PATH; `grim`, `slurp`, `wl-copy`, `convert`, `magick`, `xdotool`, `wmctrl` есть (`tesseract` не нужен — OCR исключён) | `command -v` loop | 2026-12-24 | текущая система | high |
 | `agent-desktop` CLI принимает app/env и возвращает JSON `{ok, data, error}`; для `:99` уже используется `AT_SPI_BUS_ADDRESS` из `cu99` | `internal/screen/agent.go:62-113` | 2026-12-24 | код репо | high |
+| На `:0` относительный `ydotool mousemove -x/-y`: 20 px ≈1×, 100 px ≈1.2×, 200–300 px ≈1.6–1.8× (ускорение Hyprland); активная русская раскладка даёт `ydotool type abc123` → `фис123`, `hyprctl switchxkblayout all 0` → `abc123`; scrolling-layout может оставлять окно частично вне монитора, `window_screenshot` кропает до пересечения с монитором | локальные пробы 2026-12-25 (`hyprctl cursorpos -j`, `hyprctl -j devices`, `switchxkblayout`, `grim -o`) | 2026-12-25 | Hyprland 0.57.2 | high |
 
 ## Verify log
 
@@ -265,3 +263,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | 2026-12-24 | `go vet ./...` (S2) | 0 |
 | 2026-12-24 | `./scripts/e2e-99.sh` (S2: окно/область/выход/полный экран + ошибки валидации; xterm-зонд убран в trap) | 0 |
 | 2026-12-24 | `computer-used call window_screenshot '{"screen":"user","window_id":"0x643e441b2ab0"}'` и `... screenshot '{"screen":"user","display":0,"region":{"x":20,"y":49,"w":300,"h":200}}'` | 0 |
+| 2026-12-24 | S3: `gofmt -l .` (пусто), `go test ./...`, `go vet ./...` | 0 |
+| 2026-12-25 | `./scripts/e2e-99.sh` ×3 (фокус, window-relative ввод, ошибки) | 0 (3/3) |
+| 2026-12-25 | `./scripts/e2e-user.sh` ×2 (focus title/app/id, type/key, click (363,79), window_screenshot 323x1021 — пересечение окна с монитором, cleanup фокуса/раскладки) | 0 (2/2) |
+| 2026-12-25 | `GO` unit layout: `TestUSLayoutSwitches` (ru+US, US второй, нет US, битый JSON) | 0 |

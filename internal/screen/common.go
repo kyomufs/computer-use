@@ -45,8 +45,8 @@ type Display struct {
 	PhysicalHeight int     `json:"physical_height"`
 	Scale          float64 `json:"scale"`
 	Transform      int     `json:"transform"`
-	Primary        bool    `json:"primary,omitempty"`
-	Focused        bool    `json:"focused,omitempty"`
+	Primary        bool    `json:"primary"`
+	Focused        bool    `json:"focused"`
 }
 
 // Window — окно на экране. Старые поля x/y/w/h сохранены для совместимости;
@@ -61,20 +61,20 @@ type Window struct {
 	W          int      `json:"w"`
 	H          int      `json:"h"`
 	Rect       Rect     `json:"rect"`
-	Focused    bool     `json:"focused,omitempty"`
+	Focused    bool     `json:"focused"`
 	DisplayID  int      `json:"display_id"`
-	Monitor    string   `json:"monitor,omitempty"`
-	Scale      float64  `json:"scale,omitempty"`
-	Transform  int      `json:"transform,omitempty"`
+	Monitor    string   `json:"monitor"`
+	Scale      float64  `json:"scale"`
+	Transform  int      `json:"transform"`
 	OnScreen   bool     `json:"on_screen"`
 	Visible    bool     `json:"visible"`
 	Minimized  bool     `json:"minimized"`
-	Floating   bool     `json:"floating,omitempty"`
-	Fullscreen bool     `json:"fullscreen,omitempty"`
-	PID        int      `json:"pid,omitempty"`
+	Floating   bool     `json:"floating"`
+	Fullscreen bool     `json:"fullscreen"`
+	PID        int      `json:"pid"`
 	ZHint      int      `json:"z_hint"`
 	ZSource    string   `json:"z_source"`
-	OccludedBy []string `json:"occluded_by,omitempty"`
+	OccludedBy []string `json:"occluded_by"`
 }
 
 // A11yCapability — доступность семантического слоя AT-SPI на экране.

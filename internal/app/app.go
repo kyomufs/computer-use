@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kyomufs/computer-use/internal/audit"
@@ -21,6 +22,8 @@ type Backend interface {
 	Capabilities() (screen.Capabilities, error)
 	Windows() ([]screen.Window, error)
 	Focus(id string) error
+	ActiveWindow() (string, error)
+	MovePointer(x, y int) error
 	Click(x, y int, button string) error
 	Drag(x1, y1, x2, y2 int) error
 	Scroll(dx, dy int) error
@@ -40,6 +43,19 @@ type App struct {
 	Agent Backend
 	Pol   policy.Policy
 	Audit *audit.Log
+
+	muAgent sync.Mutex
+	muUser  sync.Mutex
+}
+
+// lockInput сериализует фокус/ввод на одном экране.
+func (a *App) lockInput(scr string) func() {
+	mu := &a.muAgent
+	if scr == "user" {
+		mu = &a.muUser
+	}
+	mu.Lock()
+	return mu.Unlock
 }
 
 // New собирает приложение с реальными бэкендами.
@@ -178,6 +194,160 @@ func intArg(args map[string]any, key string) (int, bool, error) {
 		return 0, false, fmt.Errorf("%w: %s должно быть целым числом", screen.ErrInvalidArgument, key)
 	}
 	return n, true, nil
+}
+
+func requiredInt(args map[string]any, key string) (int, error) {
+	n, present, err := intArg(args, key)
+	if err != nil {
+		return 0, err
+	}
+	if !present {
+		return 0, fmt.Errorf("%w: %s обязателен", screen.ErrInvalidArgument, key)
+	}
+	return n, nil
+}
+
+func requiredPoint(args map[string]any, xk, yk string) (int, int, error) {
+	x, err := requiredInt(args, xk)
+	if err != nil {
+		return 0, 0, err
+	}
+	y, err := requiredInt(args, yk)
+	if err != nil {
+		return 0, 0, err
+	}
+	return x, y, nil
+}
+
+// optionalPoint читает опциональные x,y: либо оба, либо ни одного.
+func optionalPoint(args map[string]any) (x, y int, has bool, err error) {
+	x, px, err := intArg(args, "x")
+	if err != nil {
+		return 0, 0, false, err
+	}
+	y, py, err := intArg(args, "y")
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if px != py {
+		return 0, 0, false, fmt.Errorf("%w: x и y должны быть заданы вместе", screen.ErrInvalidArgument)
+	}
+	return x, y, px, nil
+}
+
+// focusWait — сколько ждать, пока окно станет активным (переопределяется в тестах).
+var focusWait = 800 * time.Millisecond
+
+// focusSettle — пауза после подтверждённой смены фокуса: на :0 клавиатурный
+// фокус Wayland/XWayland доезжает чуть позже, чем activewindow, и первые
+// символы немедленного ввода иначе теряются.
+var focusSettle = 100 * time.Millisecond
+
+// ensureFocused активирует окно и убеждается по ActiveWindow, что оно стало активным.
+func ensureFocused(b Backend, win screen.Window) error {
+	if active, err := b.ActiveWindow(); err == nil && strings.EqualFold(active, win.ID) {
+		return nil
+	}
+	if err := b.Focus(win.ID); err != nil {
+		return fmt.Errorf("%w: не удалось активировать окно %q (%s): %v", screen.ErrFocusFailed, win.ID, win.Title, err)
+	}
+	deadline := time.Now().Add(focusWait)
+	last := ""
+	var lastErr error
+	for {
+		active, err := b.ActiveWindow()
+		if err != nil {
+			lastErr = err
+		} else {
+			last, lastErr = active, nil
+			if strings.EqualFold(active, win.ID) {
+				if focusSettle > 0 {
+					time.Sleep(focusSettle)
+				}
+				return nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if last == "" && lastErr != nil {
+		return fmt.Errorf("%w: не удалось проверить активное окно: %v", screen.ErrFocusFailed, lastErr)
+	}
+	return fmt.Errorf("%w: окно %q не стало активным (активно %q), ввод отменён", screen.ErrFocusMismatch, win.ID, last)
+}
+
+// inputWindow разрешает window_id для ввода относительно окна.
+// nil без window_id — глобальные координаты/текущий фокус.
+func inputWindow(b Backend, args map[string]any) (*screen.Window, error) {
+	raw := strings.TrimSpace(str(args, "window_id"))
+	if raw == "" {
+		return nil, nil
+	}
+	wins, err := b.Windows()
+	if err != nil {
+		return nil, err
+	}
+	win, err := screen.ResolveWindow(wins, screen.WindowSelector{ID: raw})
+	if err != nil {
+		return nil, err
+	}
+	if !win.Visible || win.Minimized || !win.OnScreen || win.W <= 0 || win.H <= 0 {
+		return nil, fmt.Errorf("%w: окно %q скрыто/свёрнуто/вне экрана", screen.ErrWindowNotVisible, win.ID)
+	}
+	return &win, nil
+}
+
+func focusForInput(b Backend, win *screen.Window) error {
+	if win == nil {
+		return nil
+	}
+	return ensureFocused(b, *win)
+}
+
+func focusSelectorWindow(args map[string]any) (screen.WindowSelector, error) {
+	sel := screen.WindowSelector{ID: str(args, "window_id"), Title: str(args, "title"), App: str(args, "app")}
+	if err := sel.Validate(); err != nil {
+		return sel, err
+	}
+	return sel, nil
+}
+
+func focusSelectorID(args map[string]any) (screen.WindowSelector, error) {
+	sel := screen.WindowSelector{ID: str(args, "id")}
+	if err := sel.Validate(); err != nil {
+		return sel, err
+	}
+	return sel, nil
+}
+
+func (a *App) focusTool(args map[string]any, selFn func(map[string]any) (screen.WindowSelector, error)) (Result, error) {
+	scr := str(args, "screen")
+	b, err := a.backend(scr)
+	if err != nil {
+		return Result{}, err
+	}
+	sel, err := selFn(args)
+	if err != nil {
+		return Result{}, err
+	}
+	unlock := a.lockInput(scr)
+	defer unlock()
+	wins, err := b.Windows()
+	if err != nil {
+		return Result{}, err
+	}
+	win, err := screen.ResolveWindow(wins, sel)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := ensureFocused(b, win); err != nil {
+		return Result{}, err
+	}
+	out := map[string]any{"ok": true, "window": win}
+	j, _ := json.MarshalIndent(out, "", "  ")
+	return Result{Text: string(j), Data: out}, nil
 }
 
 func screenshotOptions(args map[string]any) (screen.ScreenshotOptions, error) {
@@ -332,33 +502,45 @@ func (a *App) Tools() []Tool {
 			},
 		},
 		{
-			Name:        "focus",
-			Description: "Сфокусировать окно по id из windows.",
-			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum(), "id": map[string]any{"type": "string"}, "confirm": confirmProp()}, "required": []string{"screen", "id"}},
-			Write:       true,
+			Name:        "focus_window",
+			Description: "Сфокусировать окно и дождаться, пока оно станет активным. Укажи ровно одно из window_id | title | app: window_id — точно из windows; title/app — точное совпадение или уникальная подстрока без учёта регистра. Ошибки: WINDOW_NOT_FOUND, AMBIGUOUS_WINDOW, FOCUS_FAILED, FOCUS_MISMATCH, INVALID_ARGUMENT.",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows"},
+				"title":     map[string]any{"type": "string", "description": "заголовок окна или уникальная подстрока"},
+				"app":       map[string]any{"type": "string", "description": "приложение (класс/класс окна) или уникальная подстрока"},
+				"confirm":   confirmProp(),
+			}, "required": []string{"screen"}},
+			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
-				if err != nil {
-					return Result{}, err
-				}
-				if err := b.Focus(str(args, "id")); err != nil {
-					return Result{}, err
-				}
-				return Result{Text: "focus: ok"}, nil
+				return a.focusTool(args, focusSelectorWindow)
+			},
+		},
+		{
+			Name:        "focus",
+			Description: "Совместимый алиас focus_window по id окна из windows (эквивалент focus_window с window_id): активирует и проверяет активное окно.",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"screen": screenEnum(), "id": map[string]any{"type": "string"}, "confirm": confirmProp(),
+			}, "required": []string{"screen", "id"}},
+			Write: true,
+			Run: func(a *App, args map[string]any) (Result, error) {
+				return a.focusTool(args, focusSelectorID)
 			},
 		},
 		{
 			Name:        "click",
-			Description: "Клик мышью в координатах (x,y) экрана. button: left|right|middle.",
+			Description: "Клик мышью. Без window_id — глобальные логические координаты (x,y). С window_id — x,y относительно окна (0..w-1, 0..h-1): окно активируется и фокус проверяется перед вводом, иначе FOCUS_FAILED/FOCUS_MISMATCH; точка вне окна — OUT_OF_BOUNDS. button: left|right|middle.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(),
-				"x":      map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows; x,y станут относительными"},
+				"x":         map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
 				"button":  map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}},
 				"confirm": confirmProp(),
 			}, "required": []string{"screen", "x", "y"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
+				scr := str(args, "screen")
+				b, err := a.backend(scr)
 				if err != nil {
 					return Result{}, err
 				}
@@ -366,7 +548,27 @@ func (a *App) Tools() []Tool {
 				if btn == "" {
 					btn = "left"
 				}
-				if err := b.Click(num(args, "x"), num(args, "y"), btn); err != nil {
+				if btn != "left" && btn != "right" && btn != "middle" {
+					return Result{}, fmt.Errorf("%w: click: неизвестная кнопка %q", screen.ErrInvalidArgument, btn)
+				}
+				x, y, err := requiredPoint(args, "x", "y")
+				if err != nil {
+					return Result{}, err
+				}
+				unlock := a.lockInput(scr)
+				defer unlock()
+				win, err := inputWindow(b, args)
+				if err != nil {
+					return Result{}, err
+				}
+				gx, gy, err := screen.GlobalPoint(win, x, y)
+				if err != nil {
+					return Result{}, err
+				}
+				if err := focusForInput(b, win); err != nil {
+					return Result{}, err
+				}
+				if err := b.Click(gx, gy, btn); err != nil {
 					return Result{}, err
 				}
 				return Result{Text: "click: ok"}, nil
@@ -374,20 +576,47 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "drag",
-			Description: "Перетаскивание мышью из (x1,y1) в (x2,y2).",
+			Description: "Перетаскивание мышью. Без window_id — глобальные (x1,y1)->(x2,y2). С window_id — координаты относительно окна (0..w-1, 0..h-1), автофокус и проверка активного окна перед вводом; точки вне окна — OUT_OF_BOUNDS.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(),
-				"x1":     map[string]any{"type": "integer"}, "y1": map[string]any{"type": "integer"},
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows; координаты станут относительными"},
+				"x1":        map[string]any{"type": "integer"}, "y1": map[string]any{"type": "integer"},
 				"x2": map[string]any{"type": "integer"}, "y2": map[string]any{"type": "integer"},
 				"confirm": confirmProp(),
 			}, "required": []string{"screen", "x1", "y1", "x2", "y2"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
+				scr := str(args, "screen")
+				b, err := a.backend(scr)
 				if err != nil {
 					return Result{}, err
 				}
-				if err := b.Drag(num(args, "x1"), num(args, "y1"), num(args, "x2"), num(args, "y2")); err != nil {
+				x1, y1, err := requiredPoint(args, "x1", "y1")
+				if err != nil {
+					return Result{}, err
+				}
+				x2, y2, err := requiredPoint(args, "x2", "y2")
+				if err != nil {
+					return Result{}, err
+				}
+				unlock := a.lockInput(scr)
+				defer unlock()
+				win, err := inputWindow(b, args)
+				if err != nil {
+					return Result{}, err
+				}
+				gx1, gy1, err := screen.GlobalPoint(win, x1, y1)
+				if err != nil {
+					return Result{}, err
+				}
+				gx2, gy2, err := screen.GlobalPoint(win, x2, y2)
+				if err != nil {
+					return Result{}, err
+				}
+				if err := focusForInput(b, win); err != nil {
+					return Result{}, err
+				}
+				if err := b.Drag(gx1, gy1, gx2, gy2); err != nil {
 					return Result{}, err
 				}
 				return Result{Text: "drag: ok"}, nil
@@ -395,18 +624,61 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "scroll",
-			Description: "Прокрутка колесом: dy>0 вверх, dy<0 вниз, dx по горизонтали.",
+			Description: "Прокрутка колесом: dy>0 вверх, dy<0 вниз, dx по горизонтали. Без window_id — опциональные глобальные x,y позиционируют курсор (без них — текущая позиция). С window_id — автофокус и проверка активного окна, опциональные x,y относительно окна (по умолчанию центр окна); точка вне окна — OUT_OF_BOUNDS.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(), "dx": map[string]any{"type": "integer"}, "dy": map[string]any{"type": "integer"},
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows; прокрутка в нём"},
+				"dx":        map[string]any{"type": "integer"}, "dy": map[string]any{"type": "integer"},
+				"x":       map[string]any{"type": "integer", "description": "опционально: относительно окна с window_id или глобально без него"},
+				"y":       map[string]any{"type": "integer", "description": "опционально, вместе с x"},
 				"confirm": confirmProp(),
 			}, "required": []string{"screen"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
+				scr := str(args, "screen")
+				b, err := a.backend(scr)
 				if err != nil {
 					return Result{}, err
 				}
-				if err := b.Scroll(num(args, "dx"), num(args, "dy")); err != nil {
+				dx, _, err := intArg(args, "dx")
+				if err != nil {
+					return Result{}, err
+				}
+				dy, _, err := intArg(args, "dy")
+				if err != nil {
+					return Result{}, err
+				}
+				x, y, hasXY, err := optionalPoint(args)
+				if err != nil {
+					return Result{}, err
+				}
+				unlock := a.lockInput(scr)
+				defer unlock()
+				win, err := inputWindow(b, args)
+				if err != nil {
+					return Result{}, err
+				}
+				if win != nil {
+					tx, ty := win.W/2, win.H/2
+					if hasXY {
+						tx, ty = x, y
+					}
+					gx, gy, err := screen.GlobalPoint(win, tx, ty)
+					if err != nil {
+						return Result{}, err
+					}
+					if err := focusForInput(b, win); err != nil {
+						return Result{}, err
+					}
+					if err := b.MovePointer(gx, gy); err != nil {
+						return Result{}, err
+					}
+				} else if hasXY {
+					if err := b.MovePointer(x, y); err != nil {
+						return Result{}, err
+					}
+				}
+				if err := b.Scroll(dx, dy); err != nil {
 					return Result{}, err
 				}
 				return Result{Text: "scroll: ok"}, nil
@@ -414,14 +686,24 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "type",
-			Description: "Ввести текст с клавиатуры (активное окно).",
+			Description: "Ввести текст с клавиатуры. Без window_id — в активное окно. С window_id — активирует окно и проверяет фокус перед вводом (FOCUS_FAILED/FOCUS_MISMATCH).",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(), "text": map[string]any{"type": "string"}, "confirm": confirmProp(),
+				"screen": screenEnum(), "window_id": map[string]any{"type": "string", "description": "опционально: id окна из windows"}, "text": map[string]any{"type": "string"}, "confirm": confirmProp(),
 			}, "required": []string{"screen", "text"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
+				scr := str(args, "screen")
+				b, err := a.backend(scr)
 				if err != nil {
+					return Result{}, err
+				}
+				unlock := a.lockInput(scr)
+				defer unlock()
+				win, err := inputWindow(b, args)
+				if err != nil {
+					return Result{}, err
+				}
+				if err := focusForInput(b, win); err != nil {
 					return Result{}, err
 				}
 				if err := b.Type(str(args, "text")); err != nil {
@@ -432,14 +714,24 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "key",
-			Description: "Нажать комбинацию клавиш, например ctrl+shift+t или Return.",
+			Description: "Нажать комбинацию клавиш, например ctrl+shift+t или Return. С window_id — активирует окно и проверяет фокус перед вводом (FOCUS_FAILED/FOCUS_MISMATCH).",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(), "combo": map[string]any{"type": "string"}, "confirm": confirmProp(),
+				"screen": screenEnum(), "window_id": map[string]any{"type": "string", "description": "опционально: id окна из windows"}, "combo": map[string]any{"type": "string"}, "confirm": confirmProp(),
 			}, "required": []string{"screen", "combo"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
+				scr := str(args, "screen")
+				b, err := a.backend(scr)
 				if err != nil {
+					return Result{}, err
+				}
+				unlock := a.lockInput(scr)
+				defer unlock()
+				win, err := inputWindow(b, args)
+				if err != nil {
+					return Result{}, err
+				}
+				if err := focusForInput(b, win); err != nil {
 					return Result{}, err
 				}
 				if err := b.Key(str(args, "combo")); err != nil {

@@ -7,19 +7,33 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 ## Что умеет
 
-16 инструментов (`computer-used tools`):
+20 инструментов (`computer-used tools`):
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
-| `screenshot` | `import -window root` | `grim` (оба монитора) |
-| `windows` | `wmctrl -l` | `hyprctl clients` |
-| `focus` | `wmctrl -i -a` | `hyprctl dispatch focuswindow` |
-| `click` / `drag` / `scroll` | `xdotool` | `ydotool` (uinput) |
-| `type` / `key` | `xdotool` | `ydotool` |
+| `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп | `grim -o` + PNG-кроп (окно/область/выход) |
+| `windows` | `wmctrl` + `_NET_CLIENT_LIST_STACKING` | `hyprctl clients` (`z_source: focus_history`) |
+| `displays` / `capabilities` | `xdpyinfo` / JSON возможностей | `hyprctl monitors` / JSON возможностей |
+| `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
+| `click` / `drag` / `scroll` | `xdotool` | `ydotool` (шаги курсора с обратной связью) |
+| `type` / `key` | `xdotool` | `ydotool` (временно US-раскладка, затем возврат) |
 | `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI) | — |
-| `apps` | `agent-desktop list-apps` (AT-SPI) | — |
-| `launch` | запуск программы с окружением `:99` | — |
+| `apps` / `launch` | `agent-desktop list-apps` / запуск с env `:99` | — |
 | `wait_for`, `audit_tail` | оба | оба |
+
+Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
+`image_px`, `monitor`, `scale`, `transform`, `occluded`, `occluded_by`). OCR нет:
+изображение читает vision-модель (`modlens_readimage`), а координаты для клика
+берутся в логической системе `windows`. На `:0` `window_screenshot` возвращает
+только видимую часть окна, если оно частично за пределами монитора (например,
+scrolling-layout Hyprland); `source_rect_logical` показывает точное пересечение.
+
+С `window_id` у `click`/`drag`/`scroll`/`type`/`key` координаты `x,y` (а у `drag`
+`x1,y1,x2,y2`) относительны окну: сервер сам фокусирует окно и проверяет фокус
+перед вводом (`FOCUS_FAILED`/`FOCUS_MISMATCH`), точка вне окна — `OUT_OF_BOUNDS`.
+`focus_window` принимает ровно один из `window_id`/`title`/`app` (точное совпадение,
+затем уникальная подстрока без учёта регистра; иначе `AMBIGUOUS_WINDOW`/
+`WINDOW_NOT_FOUND`). На `:0` запись требует `confirm: true`, на `:99` — нет.
 
 Политика: `:99` — полный доступ; `:0` — по умолчанию `confirm` (запись требует
 `confirm: true`), `read` запрещает ввод. Каждый вызов пишется в

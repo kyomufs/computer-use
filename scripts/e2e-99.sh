@@ -12,12 +12,15 @@ fi
 
 TMP="$(mktemp -d)"
 XPID=""
+EXTRA_PIDS=()
 cleanup() {
-  if [ -n "$XPID" ]; then
-    kill -TERM -- "-$XPID" 2>/dev/null || true
-    sleep 0.2
-    kill -KILL -- "-$XPID" 2>/dev/null || true
-  fi
+  for pid in "$XPID" "${EXTRA_PIDS[@]}"; do
+    if [ -n "$pid" ]; then
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      sleep 0.2
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -147,5 +150,141 @@ expect_error INVALID_ARGUMENT call screenshot "{\"screen\":\"agent\",\"window_id
 expect_error REGION_OUT_OF_BOUNDS call screenshot '{"screen":"agent","region":{"x":3000,"y":0,"w":100,"h":100}}'
 expect_error WINDOW_NOT_FOUND call window_screenshot '{"screen":"agent","window_id":"0xdead"}'
 expect_error INVALID_ARGUMENT call window_screenshot '{"screen":"agent"}'
+
+
+# --- S3: фокус и window-relative ввод ---
+wait_window_for_pid() {
+  local pid="$1" file="$2" line
+  for _ in $(seq 1 60); do
+    call windows '{"screen":"agent"}' >"$file"
+    line="$(python3 - "$file" "$pid" <<'PY'
+import json, sys
+wins = json.load(open(sys.argv[1]))
+pid = int(sys.argv[2])
+for w in wins:
+    if w.get("pid") == pid and w.get("visible") and not w.get("minimized"):
+        print(w["id"], w["x"], w["y"], w["w"], w["h"])
+        break
+PY
+)"
+    if [ -n "$line" ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+assert_focused() {
+  local file="$1" want="$2"
+  python3 - "$file" "$want" <<'PY'
+import json, sys
+wins = json.load(open(sys.argv[1]))
+want = sys.argv[2]
+active = [w for w in wins if w.get("focused") is True]
+assert len(active) == 1 and active[0]["id"] == want, [(w.get("id"), w.get("app"), w.get("title"), w.get("pid"), w.get("focused")) for w in wins]
+PY
+}
+
+check_focus_result() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d["window"]["id"] == sys.argv[2], d
+PY
+}
+
+# Окно 1: bash для ввода команд, class CueProbe, title CueProbe Title.
+call launch '{"screen":"agent","command":"xterm","args":["-class","CueProbe","-T","CueProbe Title","-geometry","40x8+10+10","-e","bash","--noprofile","--norc"]}' >"$TMP/probe1.txt"
+WPID1="$(sed -n 's/^launch: pid \([0-9][0-9]*\)$/\1/p' "$TMP/probe1.txt" | head -n1)"
+[ -n "$WPID1" ] || fail "не удалось запустить xterm-зонд 1: $(cat "$TMP/probe1.txt")"
+EXTRA_PIDS+=("$WPID1")
+LINE="$(wait_window_for_pid "$WPID1" "$TMP/probe1-wins.json")" || fail "окно-зонд 1 не появилось"
+read -r WID1 WX1 WY1 WW1 WH1 <<<"$LINE"
+echo "OK окно-зонд 1: $WID1 ${WW1}x${WH1}+${WX1}+${WY1}"
+
+# Окно 2: class CueOther, title CueOther Title.
+call launch '{"screen":"agent","command":"xterm","args":["-class","CueOther","-T","CueOther Title","-geometry","40x8+500+100","-e","sleep","60"]}' >"$TMP/probe2.txt"
+WPID2="$(sed -n 's/^launch: pid \([0-9][0-9]*\)$/\1/p' "$TMP/probe2.txt" | head -n1)"
+[ -n "$WPID2" ] || fail "не удалось запустить xterm-зонд 2: $(cat "$TMP/probe2.txt")"
+EXTRA_PIDS+=("$WPID2")
+LINE="$(wait_window_for_pid "$WPID2" "$TMP/probe2-wins.json")" || fail "окно-зонд 2 не появилось"
+read -r WID2 WX2 WY2 WW2 WH2 <<<"$LINE"
+echo "OK окно-зонд 2: $WID2 ${WW2}x${WH2}+${WX2}+${WY2}"
+
+# focus_window по title (без учёта регистра).
+call focus_window '{"screen":"agent","title":"cueprobe title"}' >"$TMP/focus-title.json"
+check_focus_result "$TMP/focus-title.json" "$WID1"
+call windows '{"screen":"agent"}' >"$TMP/wins-focus1.json"
+assert_focused "$TMP/wins-focus1.json" "$WID1"
+echo "OK focus_window по title → $WID1"
+
+# focus_window по app (подстрока класса xterm.CueOther).
+call focus_window '{"screen":"agent","app":"CueOther"}' >"$TMP/focus-app.json"
+check_focus_result "$TMP/focus-app.json" "$WID2"
+call windows '{"screen":"agent"}' >"$TMP/wins-focus2.json"
+assert_focused "$TMP/wins-focus2.json" "$WID2"
+echo "OK focus_window по app → $WID2"
+
+# Legacy focus по id (для обратной совместимости).
+call focus "{\"screen\":\"agent\",\"id\":\"$WID1\"}" >"$TMP/focus-legacy.json"
+python3 - "$TMP/focus-legacy.json" "$WID1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d["window"]["id"] == sys.argv[2], d
+PY
+call windows '{"screen":"agent"}' >"$TMP/wins-focus3.json"
+assert_focused "$TMP/wins-focus3.json" "$WID1"
+echo "OK focus по id → $WID1"
+
+# type(window_id) после смены фокуса на окно 2: должен сам сфокусировать окно 1 и напечатать команду.
+call focus_window '{"screen":"agent","app":"CueOther"}' >/dev/null
+call windows '{"screen":"agent"}' >"$TMP/wins-focus4.json"
+assert_focused "$TMP/wins-focus4.json" "$WID2"
+TYPE_ARGS="$(printf '{"screen":"agent","window_id":"%s","text":"printf ok > %s/win-ok"}' "$WID1" "$TMP")"
+call type "$TYPE_ARGS" >/dev/null
+call windows '{"screen":"agent"}' >"$TMP/wins-focus5.json"
+assert_focused "$TMP/wins-focus5.json" "$WID1"
+echo "OK type(window_id) сам сфокусировал окно $WID1"
+
+# key(window_id) после повторного ухода фокуса на окно 2: Return должен выполнить команду в окне 1.
+call focus_window '{"screen":"agent","app":"CueOther"}' >/dev/null
+call windows '{"screen":"agent"}' >"$TMP/wins-focus6.json"
+assert_focused "$TMP/wins-focus6.json" "$WID2"
+KEY_ARGS="$(printf '{"screen":"agent","window_id":"%s","combo":"Return"}' "$WID1")"
+call key "$KEY_ARGS" >/dev/null
+for _ in $(seq 1 50); do
+  [ -f "$TMP/win-ok" ] && break
+  sleep 0.1
+done
+[ -f "$TMP/win-ok" ] || fail "команда, введённая через window-relative type/key, не выполнилась"
+[ "$(cat "$TMP/win-ok")" = "ok" ] || fail "неожиданное содержимое win-ok: $(cat "$TMP/win-ok")"
+echo "OK key(window_id) сфокусировал окно $WID1 и выполнил команду"
+
+# window-relative click: курсор должен оказаться в (win.x+x, win.y+y).
+call click "{\"screen\":\"agent\",\"window_id\":\"$WID1\",\"x\":20,\"y\":30}" >/dev/null
+POINTER="$(DISPLAY=:99 xdotool getmouselocation --shell)"
+PX="$(printf '%s\n' "$POINTER" | sed -n 's/^X=//p')"
+PYC="$(printf '%s\n' "$POINTER" | sed -n 's/^Y=//p')"
+[ "$PX" -eq "$((WX1 + 20))" ] && [ "$PYC" -eq "$((WY1 + 30))" ] || fail "click window-relative: курсор ($PX,$PYC), ожидалось ($((WX1 + 20)),$((WY1 + 30)))"
+echo "OK click window-relative → ($PX,$PYC)"
+
+# window-relative drag: курсор должен закончить в (win.x+x2, win.y+y2).
+call drag "{\"screen\":\"agent\",\"window_id\":\"$WID1\",\"x1\":20,\"y1\":30,\"x2\":60,\"y2\":40}" >/dev/null
+POINTER="$(DISPLAY=:99 xdotool getmouselocation --shell)"
+PX="$(printf '%s\n' "$POINTER" | sed -n 's/^X=//p')"
+PYC="$(printf '%s\n' "$POINTER" | sed -n 's/^Y=//p')"
+[ "$PX" -eq "$((WX1 + 60))" ] && [ "$PYC" -eq "$((WY1 + 40))" ] || fail "drag window-relative: курсор ($PX,$PYC), ожидалось ($((WX1 + 60)),$((WY1 + 40)))"
+echo "OK drag window-relative → ($PX,$PYC)"
+
+# Ошибки селектора и границ.
+expect_error INVALID_ARGUMENT call focus_window '{"screen":"agent"}'
+expect_error INVALID_ARGUMENT call focus_window "{\"screen\":\"agent\",\"title\":\"CueProbe Title\",\"app\":\"CueOther\"}"
+expect_error AMBIGUOUS_WINDOW call focus_window '{"screen":"agent","app":"xterm"}'
+expect_error WINDOW_NOT_FOUND call focus_window '{"screen":"agent","title":"No Such Title"}'
+expect_error OUT_OF_BOUNDS call click "{\"screen\":\"agent\",\"window_id\":\"$WID1\",\"x\":10000,\"y\":10}"
+expect_error OUT_OF_BOUNDS call drag "{\"screen\":\"agent\",\"window_id\":\"$WID1\",\"x1\":9999,\"y1\":10,\"x2\":10,\"y2\":10}"
+echo "OK: e2e :99 (S3: фокус и window-relative ввод) пройден"
 
 echo "OK: e2e :99 (S2: window/region/display + метаданные) пройден"

@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -250,8 +251,37 @@ func (u *User) Focus(id string) error {
 	if id == "" {
 		return fmt.Errorf("focus: пустой id окна")
 	}
-	_, err := run(u.env, 5*time.Second, "hyprctl", "dispatch", "focuswindow", "address:"+id)
-	return err
+	// Hyprland 0.57 принимает Lua-диспетчеры; адрес окна — строка "address:0x...".
+	canon := normalizeXID(id)
+	hex := strings.TrimPrefix(canon, "0x")
+	valid := len(hex) > 0 && len(hex) <= 16
+	for _, r := range hex {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			valid = false
+			break
+		}
+	}
+	if !valid || canon == hex || !strings.HasPrefix(canon, "0x") {
+		return fmt.Errorf("focus: некорректный id окна %q", id)
+	}
+	expr := fmt.Sprintf(`hl.dsp.focus({ window = "address:%s" })`, canon)
+	out, err := run(u.env, 5*time.Second, "hyprctl", "dispatch", expr)
+	if err != nil {
+		return err
+	}
+	if got := strings.TrimSpace(string(out)); got != "ok" {
+		return fmt.Errorf("focus: %s", got)
+	}
+	return nil
+}
+
+// ActiveWindow возвращает адрес активного окна Hyprland в каноническом hex.
+func (u *User) ActiveWindow() (string, error) {
+	out, err := run(u.env, 3*time.Second, "hyprctl", "activewindow", "-j")
+	if err != nil {
+		return "", fmt.Errorf("activewindow: %w", err)
+	}
+	return parseHyprActiveWindow(out)
 }
 
 func ydotool(u *User, args ...string) error {
@@ -259,26 +289,94 @@ func ydotool(u *User, args ...string) error {
 	return err
 }
 
-func (u *User) Click(x, y int, button string) error {
-	if err := ydotool(u, "mousemove", "-a", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
-		return err
+func (u *User) cursorPos() (int, int, error) {
+	out, err := run(u.env, 3*time.Second, "hyprctl", "cursorpos", "-j")
+	if err != nil {
+		return 0, 0, err
 	}
+	var p struct {
+		X int `json:"x"`
+		Y int `json:"y"`
+	}
+	if err := json.Unmarshal(out, &p); err != nil {
+		return 0, 0, fmt.Errorf("hyprctl cursorpos: %w", err)
+	}
+	return p.X, p.Y, nil
+}
+
+// MovePointer переводит курсор в глобальные логические координаты замкнутым
+// циклом по hyprctl cursorpos. Относительные события ydotool на :0 при больших
+// шагах ускоряются Hyprland (до ~2×), поэтому шаг ограничен 25 px: на таких
+// шагах масштаб близок к 1×, а обратная связь по фактической позиции гасит
+// остаточную ошибку. Без ограничения шага большие броски осциллируют.
+func (u *User) MovePointer(x, y int) error {
+	const maxStep = 25
+	const attempts = 400
+	var cx, cy int
+	for i := 0; i < attempts; i++ {
+		var err error
+		cx, cy, err = u.cursorPos()
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrPointerCalibrationFailed, err)
+		}
+		dx, dy := x-cx, y-cy
+		if absInt(dx) <= 1 && absInt(dy) <= 1 {
+			return nil
+		}
+		sx, sy := clampStep(dx, maxStep), clampStep(dy, maxStep)
+		if err := ydotool(u, "mousemove", "-x", strconv.Itoa(sx), "-y", strconv.Itoa(sy)); err != nil {
+			return fmt.Errorf("%w: %v", ErrPointerCalibrationFailed, err)
+		}
+		deadline := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			nx, ny, err := u.cursorPos()
+			if err == nil && (nx != cx || ny != cy) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	cx, cy, err := u.cursorPos()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPointerCalibrationFailed, err)
+	}
+	if absInt(x-cx) <= 1 && absInt(y-cy) <= 1 {
+		return nil
+	}
+	return fmt.Errorf("%w: курсор в (%d,%d), цель (%d,%d)", ErrPointerCalibrationFailed, cx, cy, x, y)
+}
+
+// clampStep ограничивает шаг курсора диапазоном [-max, max].
+func clampStep(delta, max int) int {
+	if delta > max {
+		return max
+	}
+	if delta < -max {
+		return -max
+	}
+	return delta
+}
+
+func (u *User) Click(x, y int, button string) error {
 	code := map[string]string{"left": "0xC0", "right": "0xC1", "middle": "0xC2"}[button]
 	if code == "" {
 		return fmt.Errorf("click: неизвестная кнопка %q", button)
+	}
+	if err := u.MovePointer(x, y); err != nil {
+		return err
 	}
 	return ydotool(u, "click", code)
 }
 
 func (u *User) Drag(x1, y1, x2, y2 int) error {
-	if err := ydotool(u, "mousemove", "-a", "-x", strconv.Itoa(x1), "-y", strconv.Itoa(y1)); err != nil {
+	if err := u.MovePointer(x1, y1); err != nil {
 		return err
 	}
 	if err := ydotool(u, "click", "0x40"); err != nil { // left down
 		return err
 	}
 	time.Sleep(80 * time.Millisecond)
-	if err := ydotool(u, "mousemove", "-a", "-x", strconv.Itoa(x2), "-y", strconv.Itoa(y2)); err != nil {
+	if err := u.MovePointer(x2, y2); err != nil {
 		_ = ydotool(u, "click", "0x80")
 		return err
 	}
@@ -295,21 +393,23 @@ func (u *User) Type(text string) error {
 	if text == "" {
 		return nil
 	}
-	parts := strings.Split(text, "\n")
-	for i, p := range parts {
-		if i > 0 {
-			if err := ydotool(u, "key", "28:1", "28:0"); err != nil {
+	return u.withUSLayout(func() error {
+		parts := strings.Split(text, "\n")
+		for i, p := range parts {
+			if i > 0 {
+				if err := ydotool(u, "key", "28:1", "28:0"); err != nil {
+					return err
+				}
+			}
+			if p == "" {
+				continue
+			}
+			if err := ydotool(u, "type", "-e", "0", "--", p); err != nil {
 				return err
 			}
 		}
-		if p == "" {
-			continue
-		}
-		if err := ydotool(u, "type", "-e", "0", "--", p); err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (u *User) Key(combo string) error {
@@ -324,7 +424,9 @@ func (u *User) Key(combo string) error {
 	for i := len(codes) - 1; i >= 0; i-- {
 		args = append(args, strconv.Itoa(codes[i])+":0")
 	}
-	return ydotool(u, append([]string{"key"}, args...)...)
+	return u.withUSLayout(func() error {
+		return ydotool(u, append([]string{"key"}, args...)...)
+	})
 }
 
 // Семантика на :0 в v1 не поддерживается: агент видит экран пикселями.

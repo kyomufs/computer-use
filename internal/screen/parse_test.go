@@ -106,7 +106,7 @@ func TestParseHyprlandClients(t *testing.T) {
 	if len(below.OccludedBy) != 1 || below.OccludedBy[0] != "0xaaa" {
 		t.Fatalf("below window should be occluded by top: %+v", below.OccludedBy)
 	}
-	if !min.Minimized || min.OnScreen || min.Visible || min.OccludedBy != nil {
+	if !min.Minimized || min.OnScreen || min.Visible || len(min.OccludedBy) != 0 {
 		t.Fatalf("minimized window meta wrong: %+v", min)
 	}
 	if other.OnScreen || other.Minimized || !other.Visible {

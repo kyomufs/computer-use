@@ -13,7 +13,37 @@ type fakeBackend struct {
 	shotOpts   screen.ScreenshotOptions
 	shotResult screen.ScreenshotResult
 	shotErr    error
+
+	wins    []screen.Window
+	winsErr error
+
+	active         string
+	activeErr      error
+	noAutoActivate bool
+	activeCalls    int
+	focusCalls     []string
+	focusErr       error
+
+	moveCalls   [][2]int
+	moveErr     error
+	clickCalls  []fakeClick
+	clickErr    error
+	dragCalls   []fakeDrag
+	scrollCalls []fakeScroll
+	typeCalls   []string
+	typeErr     error
+	keyCalls    []string
+	keyErr      error
 }
+
+type fakeClick struct {
+	X, Y   int
+	Button string
+}
+
+type fakeDrag struct{ X1, Y1, X2, Y2 int }
+
+type fakeScroll struct{ DX, DY int }
 
 func (f *fakeBackend) Screenshot(opts screen.ScreenshotOptions) (screen.ScreenshotResult, error) {
 	f.shotOpts = opts
@@ -23,13 +53,48 @@ func (f *fakeBackend) Displays() ([]screen.Display, error) { return nil, nil }
 func (f *fakeBackend) Capabilities() (screen.Capabilities, error) {
 	return screen.Capabilities{}, nil
 }
-func (f *fakeBackend) Windows() ([]screen.Window, error)              { return nil, nil }
-func (f *fakeBackend) Focus(id string) error                          { return nil }
-func (f *fakeBackend) Click(x, y int, button string) error            { return nil }
-func (f *fakeBackend) Drag(x1, y1, x2, y2 int) error                  { return nil }
-func (f *fakeBackend) Scroll(dx, dy int) error                        { return nil }
-func (f *fakeBackend) Type(text string) error                         { return nil }
-func (f *fakeBackend) Key(combo string) error                         { return nil }
+func (f *fakeBackend) Windows() ([]screen.Window, error) { return f.wins, f.winsErr }
+func (f *fakeBackend) ActiveWindow() (string, error) {
+	f.activeCalls++
+	if f.activeErr != nil {
+		return "", f.activeErr
+	}
+	return f.active, nil
+}
+func (f *fakeBackend) Focus(id string) error {
+	f.focusCalls = append(f.focusCalls, id)
+	if f.focusErr != nil {
+		return f.focusErr
+	}
+	if !f.noAutoActivate {
+		f.active = id
+	}
+	return nil
+}
+func (f *fakeBackend) MovePointer(x, y int) error {
+	f.moveCalls = append(f.moveCalls, [2]int{x, y})
+	return f.moveErr
+}
+func (f *fakeBackend) Click(x, y int, button string) error {
+	f.clickCalls = append(f.clickCalls, fakeClick{x, y, button})
+	return f.clickErr
+}
+func (f *fakeBackend) Drag(x1, y1, x2, y2 int) error {
+	f.dragCalls = append(f.dragCalls, fakeDrag{x1, y1, x2, y2})
+	return nil
+}
+func (f *fakeBackend) Scroll(dx, dy int) error {
+	f.scrollCalls = append(f.scrollCalls, fakeScroll{dx, dy})
+	return nil
+}
+func (f *fakeBackend) Type(text string) error {
+	f.typeCalls = append(f.typeCalls, text)
+	return f.typeErr
+}
+func (f *fakeBackend) Key(combo string) error {
+	f.keyCalls = append(f.keyCalls, combo)
+	return f.keyErr
+}
 func (f *fakeBackend) Snapshot(app string) (any, error)               { return nil, nil }
 func (f *fakeBackend) Find(app, role, name, text string) (any, error) { return nil, nil }
 func (f *fakeBackend) ClickRef(ref string) error                      { return nil }
@@ -162,10 +227,10 @@ func TestToolRegistryS2(t *testing.T) {
 	for _, name := range a.ToolNames() {
 		names[name] = true
 	}
-	if len(names) != 19 {
-		t.Fatalf("want 19 tools, got %d", len(names))
+	if len(names) != 20 {
+		t.Fatalf("want 20 tools, got %d", len(names))
 	}
-	for _, want := range []string{"screenshot", "window_screenshot", "displays", "capabilities"} {
+	for _, want := range []string{"screenshot", "window_screenshot", "displays", "capabilities", "focus_window"} {
 		if !names[want] {
 			t.Fatalf("missing tool %q", want)
 		}

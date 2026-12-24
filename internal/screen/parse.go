@@ -247,11 +247,11 @@ func annotateStacking(wins []Window, orderBottomToTop []string, source string, p
 			wins[i].ZHint = len(full) - 1 - p
 		}
 		wins[i].ZSource = source
-		wins[i].OccludedBy = nil
+		wins[i].OccludedBy = []string{}
 		if !wins[i].OnScreen {
 			continue
 		}
-		var occ []string
+		occ := []string{}
 		for q := p + 1; q < len(full); q++ {
 			ci, ok := idxByID[full[q]]
 			if !ok {

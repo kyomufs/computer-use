@@ -151,3 +151,8 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
   `/computer-use/view`.
 - ToolMap: строка `Computer-use (desktop)` → `mcp__computer-use__*`.
 
+| 2026-12-24 | S1–S2 v2: `displays`/`capabilities`, расширенные окна/дисплеи, `ScreenshotOptions`/`ScreenshotMeta`, Go-кроп PNG, `window_screenshot` | `go test ./...`, `go vet ./...` exit 0; `./scripts/e2e-99.sh` exit 0; всего 20 тулов |
+| 2026-12-25 | S3 v2: `focus_window`/`WindowSelector`, проверка фокуса, мьютекс ввода, window-relative `click/drag/scroll/type/key` | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `./scripts/e2e-99.sh` ×3 exit 0 |
+| 2026-12-25 | S3 на `:0`: калибровка `ydotool`: 20 px ≈1×, 100 px ≈1.2×, 200–300 px ≈1.6–1.8×; `MovePointer` ограничен шагом 25 px + обратная связь по `hyprctl cursorpos` | `e2e-user`: click попал в `(363,79)` ±1 |
+| 2026-12-25 | S3 на `:0`: русская раскладка (`abc123` → `фис123`); `withUSLayout` переключает клавиатуры через `hyprctl switchxkblayout` и возвращает исходную | `TestUSLayoutSwitches` ok; `e2e-user` раскладка восстановлена |
+| 2026-12-25 | `./scripts/e2e-user.sh` ×2 (фокус title/app/id, type/key в окно после смены фокуса, click, window_screenshot 323x1021 = пересечение частично видимого окна с монитором, ошибки, cleanup) | exit 0 ×2 |

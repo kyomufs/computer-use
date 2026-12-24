@@ -239,10 +239,7 @@ func (a *Agent) Windows() ([]Window, error) {
 	}
 	wins := parseWmctrlList(out)
 
-	focusedID := ""
-	if f, err := run(a.baseEnv(), 3*time.Second, "xdotool", "getactivewindow"); err == nil {
-		focusedID = fmt.Sprintf("0x%08x", atoiHexOr(strings.TrimSpace(string(f)), 0))
-	}
+	focusedID, _ := a.ActiveWindow()
 
 	displays, derr := a.Displays()
 	var d0 Display
@@ -284,19 +281,27 @@ func (a *Agent) Windows() ([]Window, error) {
 	return annotateStacking(wins, order, source, false), nil
 }
 
-func atoiHexOr(s string, def int) int {
-	v, err := strconv.ParseInt(strings.TrimPrefix(s, "0x"), 16, 64)
-	if err != nil {
-		return def
-	}
-	return int(v)
-}
-
 func (a *Agent) Focus(id string) error {
 	if id == "" {
 		return fmt.Errorf("focus: пустой id окна")
 	}
 	_, err := run(a.baseEnv(), 5*time.Second, "wmctrl", "-i", "-a", id)
+	return err
+}
+
+// ActiveWindow возвращает id активного окна :99 в каноническом hex.
+// xdotool печатает десятичное число — парсер принимает decimal и hex.
+func (a *Agent) ActiveWindow() (string, error) {
+	out, err := run(a.baseEnv(), 3*time.Second, "xdotool", "getactivewindow")
+	if err != nil {
+		return "", fmt.Errorf("activewindow: %w", err)
+	}
+	return parseXdotoolID(string(out))
+}
+
+// MovePointer перемещает курсор :99 в глобальные логические координаты.
+func (a *Agent) MovePointer(x, y int) error {
+	_, err := run(a.baseEnv(), 5*time.Second, "xdotool", "mousemove", strconv.Itoa(x), strconv.Itoa(y))
 	return err
 }
 
