@@ -122,6 +122,12 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
 | 2026-12-23 | `agent-core profile sync` + `agent-core render` + `agent-core plan` / `profile status` | render exit 0 (бэкап `.bak-1798050366`), plan exit 0 «изменений нет», profile status exit 0 |
 | 2026-12-23 | nixos-config: `./tools/ch/ch index`, `ch`, `ch --full`, `nixos-rebuild build --flake .#asusfx506hc --option substituters cache.nixos.org` | exit 0; юнит `agent-screen` получил `-viewonly` в модуле, system-профиль переключён (`vncviewer` в `/run/current-system/sw/bin`) |
 | 2026-12-23 | `home-manager-kyomufs.service` при switch | упал: дрейф `~/.config/user-dirs.dirs` (XDG_PROJECTS_DIR=`$HOME/projects` vs HM `~/Projects`); вне задачи, не правилось; агентский `agent-screen` остался старым до фикса HM |
+| 2026-12-24 | зеркало :99 интерактивное: снят `-viewonly` у x11vnc и `-ViewOnly` у vncviewer; `./tools/ch/ch` | exit 0, ИТОГ: OK; nixos-config commit 808f07b в main (9fd8d84) |
+| 2026-12-24 | `nixos-rebuild build/switch --flake ~/.config/nixos-config#asusfx506hc --option substitute false` | exit 0, ревизия `9fd8d84`, HM и `agent-screen` active, x11vnc `-display :99 -rfbport 5999 -localhost -forever -shared -nopw -quiet -noxdamage`, `failed` пусто |
+| 2026-12-24 | RFB 3.8 клиент к `127.0.0.1:5999`: PointerEvent + KeyEvent `a` + Return в xterm на :99 | файл `/tmp/vnc-test` стал `a` → ввод через зеркало доходит |
+| 2026-12-24 | `vncviewer -Shared 127.0.0.1:5999` с env сессии :0 | окно `asusfx506hc:99 - TigerVNC` (Vncviewer) на :0, workspace 4, pid 68696 |
+| 2026-12-24 | e2e через живое окно vncviewer на :0: клик + type + Return → xterm на :99 | файл-приёмник изменился с `ready` на введённую строку → клики и клавиши из окна доходят до :99 |
+| 2026-12-24 | найдено вне задачи: `computer-used click` на :0 (`ydotool mousemove -a -x 410 -y 290`) | указатель Hyprland оказался в (821,581) ≈ 2×; `type` на русской раскладке :0 даёт кириллицу; координаты/раскладку user-ввода нужно чинить отдельно |
 
 ## Регистрация в DSH
 

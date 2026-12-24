@@ -22,7 +22,7 @@ const MIRROR_PORT = 5999
 const STATUS_PATH = '/computer-use/status'
 const VIEW_PATH = '/computer-use/view'
 const PROMPT_ORDER = 18001
-const VIEWER_ARGS = ['-ViewOnly', '-Shared', `127.0.0.1:${MIRROR_PORT}`]
+const VIEWER_ARGS = ['-Shared', `127.0.0.1:${MIRROR_PORT}`]
 
 export const ROUTING_TEXT = `## Computer use — agent screen :99
 

@@ -49,9 +49,9 @@ go build -o bin/computer-used ./cmd/computer-used
 
 Системные пакеты и юниты ставит `nixos-config` (`apps.agent.computerUse`):
 Xvfb, openbox, at-spi2-core, xdotool, wmctrl, imagemagick, ydotool, xterm,
-tigervnc (`vncviewer` для просмотра зеркала); юнит `agent-screen` поднимает
-`:99`, x11vnc (`-viewonly` на `127.0.0.1:5999`) и AT-SPI, `ydotoold` — приёмник
-ввода для `:0`.
+tigervnc (`vncviewer` для интерактивного зеркала); юнит `agent-screen` поднимает
+`:99`, x11vnc (`127.0.0.1:5999`, localhost, без пароля, ввод разрешён) и
+AT-SPI, `ydotoold` — приёмник ввода для `:0`.
 MCP-движок `agent-desktop` ставит `agent-core` (`~/.agent/bin/agent-desktop`).
 
 Приложения на `:99` запускай через `launch` (или с окружением экрана: `DISPLAY=:99`,
@@ -61,10 +61,12 @@ MCP-движок `agent-desktop` ставит `agent-core` (`~/.agent/bin/agent-
 туда не попадают, а `:0` не видит окна `:99`. Адрес шины сервер спрашивает у
 `org.a11y.Bus` на каждом вызове и пингует его; вывод запущенных программ —
 `~/.cache/computer-use/launch.log`. Смотреть экран агента глазами: `x11vnc` на
-`127.0.0.1:5999` (localhost, без пароля, только просмотр `-viewonly`);
-в DSH зеркало открывается кнопкой **Agent screen** рядом с выбором модели
-(`vncviewer -ViewOnly -Shared 127.0.0.1:5999` в окне на `:0`, нужен
-пакет `vncviewer` из `tigervnc`).
+`127.0.0.1:5999` (localhost, без пароля, интерактивное зеркало — клики и
+клавиши уходят в `:99`); в DSH зеркало открывается кнопкой **Agent screen**
+рядом с выбором модели (`vncviewer -Shared 127.0.0.1:5999` в окне на `:0`,
+нужен пакет `vncviewer` из `tigervnc`). Ввод из окна зеркала идёт в `:99`
+одновременно с агентом: не кликай и не печатай в нём, пока агент работает на
+этом же экране, и не открывай порт наружу.
 
 Активация (выполнено на хосте): `sudo nixos-rebuild switch --flake ~/.config/nixos-config#asusfx506hc`,
 user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH подхватил новую
@@ -84,8 +86,8 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
   `127.0.0.1:5999` и сессии `:0`, проверка 16 команд с путями, кнопка
   **Open agent screen window**.
 - **Кнопка «Agent screen»** в композере рядом с выбором модели:
-  `POST /computer-use/view` открывает `vncviewer` на `:0` (view-only; при
-  выключенном computer-use вернёт 409).
+  `POST /computer-use/view` открывает `vncviewer` на `:0` (интерактивное окно:
+  клики и клавиши уходят в `:99`; при выключенном computer-use вернёт 409).
 - **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
   `:0` — только для Wayland-native задач или по явной просьбе пользователя».
 - **ToolMap**: строка `Computer-use (desktop)` с `mcp__computer-use__*`.

@@ -7,7 +7,7 @@
   скрывающий `mcp__computer-use__*` при `enabled: false`; синхронизация
   MCP-записи `mcp-computer-use` через `pluginManager.setPluginEnabled`;
   owner-only маршруты `GET /computer-use/status` и `POST /computer-use/view`
-  (открывает `vncviewer -ViewOnly -Shared 127.0.0.1:5999`).
+  (открывает `vncviewer -Shared 127.0.0.1:5999` — интерактивное окно, ввод уходит в `:99`).
 - Клиент: слот `settings.section` (**Computer Use** — тумблер, статусы,
   проверка пакетов/команд, открытие зеркала) и кнопка **Agent screen** в
   `conversation.input.right` рядом с выбором модели. Данные — конфиг-форма

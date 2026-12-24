@@ -363,10 +363,10 @@ window.__ModuleLoader__.load({
           h('div', { style: { ...styles.row, marginTop: 2 } },
             h('button', {
               type: 'button', style: styles.primary, disabled: mirrorBusy || !enabled,
-              title: enabled ? 'Open the :99 agent screen in a view-only window on your desktop' : 'Enable computer use first',
+              title: enabled ? 'Open the :99 agent screen in an interactive window on your desktop' : 'Enable computer use first',
               onClick: startMirror,
             }, mirrorBusy ? 'Opening…' : 'Open agent screen window'),
-            h('span', { style: styles.muted }, 'View-only TigerVNC window on :0 (requires tigervnc).')),
+            h('span', { style: styles.muted }, 'Interactive TigerVNC window on :0: clicks and keys go to :99 (requires tigervnc).')),
           mirrorNotice ? h('p', { style: styles.ok, role: 'status' }, mirrorNotice) : null,
           mirrorError ? h('p', { style: styles.err, role: 'alert' }, mirrorError) : null),
 
