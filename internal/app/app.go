@@ -93,27 +93,56 @@ func (a *App) RunTool(name string, args map[string]any) (res Result, err error) 
 	if policy.Enabled() {
 		return Result{}, fmt.Errorf("POLICY_DENIED: computer-use выключен (CU_DISABLE)")
 	}
+	if args == nil {
+		args = map[string]any{}
+	}
 	for _, t := range a.Tools() {
 		if t.Name != name {
 			continue
 		}
 		screenName, _ := args["screen"].(string)
+		leaseID := ""
+		batchID := ""
 		if t.Write {
+			leaseID = strings.TrimSpace(str(args, "lease_id"))
 			confirm, _ := args["confirm"].(bool)
-			if perr := a.Pol.Check(screenName, true, confirm); perr != nil {
-				a.audit(name, screenName, args, false, perr)
+			use := policy.LeaseUse{
+				LeaseID:  leaseID,
+				WindowID: leaseWindowID(name, args),
+				Action:   name,
+			}
+			if perr := a.Pol.Check(screenName, true, confirm, use); perr != nil {
+				a.auditMeta(name, screenName, args, leaseID, "", false, perr)
 				return Result{}, perr
 			}
+		} else if name == "batch" || name == "revoke_access" {
+			leaseID = strings.TrimSpace(str(args, "lease_id"))
 		}
 		res, err = t.Run(a, args)
-		a.audit(name, screenName, args, err == nil, err)
+		if name == "batch" {
+			if err == nil {
+				if m, ok := res.Data.(map[string]any); ok {
+					batchID, _ = m["batch_id"].(string)
+				}
+			} else {
+				var stop *batchStopError
+				if errors.As(err, &stop) {
+					batchID = stop.batchID
+				}
+			}
+		}
+		a.auditMeta(name, screenName, args, leaseID, batchID, err == nil, err)
 		return res, err
 	}
 	return Result{}, fmt.Errorf("неизвестный инструмент %q", name)
 }
 
 func (a *App) audit(tool, scr string, args map[string]any, ok bool, err error) {
-	e := audit.Entry{Tool: tool, Screen: scr, OK: ok}
+	a.auditMeta(tool, scr, args, "", "", ok, err)
+}
+
+func (a *App) auditMeta(tool, scr string, args map[string]any, leaseID, batchID string, ok bool, err error) {
+	e := audit.Entry{Tool: tool, Screen: scr, OK: ok, LeaseID: leaseID, BatchID: batchID}
 	if args != nil {
 		red := make(map[string]any, len(args))
 		for k, v := range args {
@@ -394,8 +423,8 @@ func confirmProp() map[string]any {
 	return map[string]any{"type": "boolean", "description": "Подтверждение действия на экране user (режим confirm)"}
 }
 
-// Tools возвращает реестр инструментов.
-func (a *App) Tools() []Tool {
+// baseTools возвращает базовый реестр инструментов (S1–S5).
+func (a *App) baseTools() []Tool {
 	return []Tool{
 		{
 			Name:        "screenshot",
@@ -927,6 +956,11 @@ func (a *App) Tools() []Tool {
 			},
 		},
 	}
+}
+
+// Tools возвращает полный реестр инструментов.
+func (a *App) Tools() []Tool {
+	return append(a.baseTools(), a.accessTools()...)
 }
 
 // ToolNames — имена всех инструментов.

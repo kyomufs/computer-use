@@ -489,6 +489,222 @@ LAUNCH_UNIT=""
 LAUNCH_PID=""
 echo "OK launch cleanup: окно закрыто, юнит остановлен"
 
+# --- S6: lease/revoke/expiry, batch, read-deny через постоянную MCP-сессию ---
+python3 - "$BIN" "$WID_A" "$WID_B" "$TMP" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import time
+
+bin_path, wid_a, wid_b, tmp = sys.argv[1:5]
+audit_path = os.path.join(tmp, "s6-audit.jsonl")
+
+
+def wait_file(path, timeout=8.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(path):
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"файл не появился: {path}")
+
+
+class Mcp:
+    def __init__(self, mode, audit=audit_path):
+        env = os.environ.copy()
+        env.update({
+            "CU_USER_MODE": mode,
+            "CU_AGENT_MODE": "full" if mode != "read" else "read",
+            "CU_AUDIT_PATH": audit,
+        })
+        self.err_path = os.path.join(tmp, f"s6-mcp-{mode}.err")
+        self.err = open(self.err_path, "ab")
+        self.proc = subprocess.Popen(
+            [bin_path, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=self.err, text=True, bufsize=1, env=env,
+        )
+        self.next_id = 1
+        self.raw("initialize", {"protocolVersion": "2024-11-05"})
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.proc.stdin.flush()
+
+    def raw(self, method, params):
+        rid = self.next_id
+        self.next_id += 1
+        req = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
+        self.proc.stdin.write(json.dumps(req) + "\n")
+        self.proc.stdin.flush()
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                raise RuntimeError("MCP закрылся: " + open(self.err_path, errors="replace").read())
+            msg = json.loads(line)
+            if msg.get("id") != rid:
+                continue
+            if "error" in msg:
+                raise RuntimeError(f"{method}: {msg['error']}")
+            return msg["result"]
+
+    def call(self, name, args):
+        res = self.raw("tools/call", {"name": name, "arguments": args})
+        text = res["content"][0]["text"]
+        return bool(res.get("isError")), text
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.kill()
+        finally:
+            self.err.close()
+
+
+def ok(m, name, args):
+    is_err, text = m.call(name, args)
+    assert not is_err, f"{name}: {text}"
+    return text
+
+
+def err(m, name, args, *patterns):
+    is_err, text = m.call(name, args)
+    assert is_err, f"{name}: ожидалась ошибка {patterns}, получено: {text}"
+    for pattern in patterns:
+        assert pattern in text, f"{name}: нет {pattern!r} в {text!r}"
+    return text
+
+
+m = Mcp("confirm")
+try:
+    # grant без confirm и grant с confirm: normalizes actions, TTL, JSON.
+    err(m, "grant_access", {"screen": "user", "window_id": wid_a, "actions": ["type", "key"]}, "CONFIRM_REQUIRED")
+    grant = json.loads(ok(m, "grant_access", {
+        "screen": "user", "window_id": wid_a, "actions": ["type", "key"], "ttl_sec": 30, "confirm": True,
+    }))
+    lease_id = grant["lease_id"]
+    assert lease_id.startswith("lease-") and grant["actions"] == ["type", "key"] and grant["ttl_sec"] == 30, grant
+    assert grant["screen"] == "user" and grant["window_id"] == wid_a and grant["expires_at"], grant
+
+    # type+key с lease без confirm реально выполняют команду в xterm на :0.
+    leased_file = os.path.join(tmp, "s6-leased")
+    ok(m, "type", {"screen": "user", "window_id": wid_a, "text": f"printf leased > {leased_file}", "lease_id": lease_id})
+    ok(m, "key", {"screen": "user", "window_id": wid_a, "combo": "Return", "lease_id": lease_id})
+    wait_file(leased_file)
+
+    # Неверное окно / действие / отсутствие window_id при window-lease.
+    err(m, "type", {"screen": "user", "window_id": wid_b, "text": "echo bad", "lease_id": lease_id}, "POLICY_DENIED")
+    err(m, "click", {"screen": "user", "window_id": wid_a, "x": 5, "y": 5, "lease_id": lease_id}, "POLICY_DENIED")
+    err(m, "type", {"screen": "user", "text": "echo bad", "lease_id": lease_id}, "POLICY_DENIED")
+
+    # revoke идемпотентен; после отзыва lease не действует.
+    rev = json.loads(ok(m, "revoke_access", {"lease_id": lease_id}))
+    assert rev == {"lease_id": lease_id, "revoked": True}, rev
+    rev2 = json.loads(ok(m, "revoke_access", {"lease_id": lease_id}))
+    assert rev2 == {"lease_id": lease_id, "revoked": False}, rev2
+    err(m, "type", {"screen": "user", "window_id": wid_a, "text": "echo bad", "lease_id": lease_id}, "CONFIRM_REQUIRED")
+    err(m, "revoke_access", {"lease_id": " "}, "INVALID_ARGUMENT")
+
+    # Истечение TTL (1 с).
+    short = json.loads(ok(m, "grant_access", {
+        "screen": "user", "window_id": wid_a, "actions": ["type"], "ttl_sec": 1, "confirm": True,
+    }))["lease_id"]
+    time.sleep(1.25)
+    err(m, "type", {"screen": "user", "window_id": wid_a, "text": "echo bad", "lease_id": short}, "CONFIRM_REQUIRED")
+
+    # Session lease (window_id="*"): глобальный key разрешён, неподходящее действие — нет.
+    session = json.loads(ok(m, "grant_access", {
+        "screen": "user", "window_id": "*", "actions": ["key"], "ttl_sec": 30, "confirm": True,
+    }))["lease_id"]
+    ok(m, "key", {"screen": "user", "combo": "ctrl", "lease_id": session})
+    err(m, "type", {"screen": "user", "text": "echo bad", "lease_id": session}, "POLICY_DENIED")
+
+    # batch без confirm останавливается на первом шаге до backend.
+    err(m, "batch", {
+        "screen": "user", "actions": [{"tool": "type", "args": {"window_id": wid_a, "text": "echo bad"}}],
+    }, "BATCH_STOPPED: шаг 1/1 (type)", "CONFIRM_REQUIRED", "выполнено=0")
+
+    # batch с lease: type+key без confirm, результат и аудит с batch_id.
+    batch_file = os.path.join(tmp, "s6-batch")
+    batch_lease = json.loads(ok(m, "grant_access", {
+        "screen": "user", "window_id": wid_a, "actions": ["type", "key"], "ttl_sec": 30, "confirm": True,
+    }))["lease_id"]
+    batch_res = json.loads(ok(m, "batch", {
+        "screen": "user", "lease_id": batch_lease,
+        "actions": [
+            {"tool": "type", "args": {"window_id": wid_a, "text": f"printf batched > {batch_file}"}},
+            {"tool": "key", "args": {"window_id": wid_a, "combo": "Return"}},
+        ],
+    }))
+    assert batch_res["ok"] is True and batch_res["executed"] == 2 and len(batch_res["results"]) == 2, batch_res
+    assert batch_res["batch_id"].startswith("batch-"), batch_res
+    assert [r["tool"] for r in batch_res["results"]] == ["type", "key"], batch_res
+    wait_file(batch_file)
+
+    # Lease только на key: шаг с click падает POLICY_DENIED, выполнено=1.
+    key_only = json.loads(ok(m, "grant_access", {
+        "screen": "user", "window_id": wid_a, "actions": ["key"], "ttl_sec": 30, "confirm": True,
+    }))["lease_id"]
+    err(m, "batch", {
+        "screen": "user", "lease_id": key_only,
+        "actions": [
+            {"tool": "key", "args": {"window_id": wid_a, "combo": "ctrl+c"}},
+            {"tool": "click", "args": {"window_id": wid_a, "x": 5, "y": 5}},
+        ],
+    }, "BATCH_STOPPED: шаг 2/2 (click)", "POLICY_DENIED", "выполнено=1")
+
+    # Runtime-ошибка: шаг 2 с несуществующим окном, шаг 3 (Return) не выполняется.
+    leak_file = os.path.join(tmp, "s6-runtime-leak")
+    err(m, "batch", {
+        "screen": "user", "confirm": True,
+        "actions": [
+            {"tool": "type", "args": {"window_id": wid_a, "text": f"echo leak > {leak_file}"}},
+            {"tool": "type", "args": {"window_id": "0xdeadbeef", "text": "x"}},
+            {"tool": "key", "args": {"window_id": wid_a, "combo": "Return"}},
+        ],
+    }, "BATCH_STOPPED: шаг 2/3 (type)", "WINDOW_NOT_FOUND", "выполнено=1")
+    time.sleep(0.4)
+    assert not os.path.exists(leak_file), "шаг 3 выполнился после ошибки шага 2"
+    ok(m, "key", {"screen": "user", "window_id": wid_a, "combo": "ctrl+c", "confirm": True})
+
+    # Валидация batch.
+    too_many = [{"tool": "type", "args": {"text": "x"}}] * 51
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": too_many}, "INVALID_ARGUMENT")
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": []}, "INVALID_ARGUMENT")
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": [
+        {"tool": "type", "args": {"window_id": wid_a, "text": "x", "confirm": True}},
+    ]}, "INVALID_ARGUMENT")
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": [
+        {"tool": "type", "args": {"window_id": wid_a, "text": "x", "lease_id": lease_id}},
+    ]}, "INVALID_ARGUMENT")
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": [{"tool": "screenshot", "args": {}}]}, "INVALID_ARGUMENT")
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": [{"tool": "batch", "args": {}}]}, "INVALID_ARGUMENT")
+    err(m, "batch", {"screen": "user", "confirm": True, "actions": [{"tool": "bogus", "args": {}}]}, "INVALID_ARGUMENT")
+
+    # Аудит: lease_id и batch_id в JSONL.
+    raw = open(audit_path, encoding="utf-8").read()
+    assert f'"lease_id":"{lease_id}"' in raw, "audit без lease_id"
+    assert f'"lease_id":"{batch_lease}"' in raw, "audit без lease_id batch"
+    assert f'"batch_id":"{batch_res["batch_id"]}"' in raw, "audit без batch_id"
+    print("OK S6 MCP: lease type/key, отказ по окну/действию, revoke, TTL, session lease, batch lease/stop/валидация, аудит lease_id/batch_id")
+finally:
+    m.close()
+
+# Read-режим: grant и batch запрещены до confirm.
+rm = Mcp("read", audit=os.path.join(tmp, "s6-read-audit.jsonl"))
+try:
+    err(rm, "grant_access", {
+        "screen": "agent", "window_id": wid_a, "actions": ["type"], "confirm": True,
+    }, "POLICY_DENIED")
+    err(rm, "batch", {
+        "screen": "user", "confirm": True,
+        "actions": [{"tool": "type", "args": {"window_id": wid_a, "text": "echo bad"}}],
+    }, "BATCH_STOPPED: шаг 1/1 (type)", "POLICY_DENIED", "выполнено=0")
+    print("OK S6 read-deny: grant_access и batch запрещены в read-режиме")
+finally:
+    rm.close()
+PY
+
 # --- Завершение: закрыть зонды, вернуть фокус и раскладку ---
 stop_units
 for _ in $(seq 1 50); do
@@ -526,4 +742,4 @@ else:
     print("OK cleanup: раскладка окон восстановлена")
 PY
 
-echo "OK: e2e :0 (S5: launch в сессии пользователя, S4: AT-SPI semantics, S3: фокус, window-relative ввод, метаданные, screenshot) пройден"
+echo "OK: e2e :0 (S6: lease/revoke/TTL/batch/read-deny, S5: launch в сессии пользователя, S4: AT-SPI semantics, S3: фокус, window-relative ввод, метаданные, screenshot) пройден"

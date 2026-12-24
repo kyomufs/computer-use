@@ -113,9 +113,10 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
   `batch` выполняет до 50 write-действий (без вложенного batch/launch) с одним
   `confirm`/lease, последовательно, останавливается на первой ошибке, аудирует
   каждое действие (`lease_id`/`batch_id`).
-  check: `go test ./...` (policy/lease/batch/audit unit) + `./scripts/e2e-user.sh`
-  (без confirm — `CONFIRM_REQUIRED`; с lease — ввод проходит; после revoke/истечения —
-  снова `CONFIRM_REQUIRED`; exit 0).
+  check: `go test ./...` (policy/lease/batch/audit unit + MCP grant/revoke/batch) +
+  `./scripts/e2e-user.sh` (постоянная MCP-сессия: без confirm — `CONFIRM_REQUIRED`;
+  с lease — ввод проходит; после revoke/истечения — снова `CONFIRM_REQUIRED`;
+  batch с lease, stop-on-error, `read`-deny; exit 0).
 - AC-8 (контракт/документация/сборка): `computer-used tools` содержит все новые
   инструменты (и старые 16), `go vet ./...`, `go test ./...`, `go build -o
   bin/computer-used ./cmd/computer-used`, `gofmt -l .` пуст, README/design/plugin
@@ -145,7 +146,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 
 | # | Шаг | Файлы | Проверка | Зависит |
 | --- | --- | --- | --- | --- |
-| S6 | Lease-подтверждения: `grant_access`/`revoke_access`, `policy.Lease` (screen, window_id или `*`-сессия, actions, TTL, expires_at, id), `Policy.Check` с учётом lease и запретом обхода `read`; `lease_id` в write-тулах; `batch` (≤50 действий, только write-тулы ввода/фокуса/ref, один confirm/lease, stop-on-error, per-action audit с `batch_id`/`lease_id`); тесты policy/lease/batch/audit + обновление описаний схем. | `internal/policy/policy.go`, `lease.go` (новый), `internal/app/app.go`, `internal/audit/audit.go`, тесты `policy_test.go`, `lease_test.go`, `mcp/server_test.go` | `go test ./...`; `./scripts/e2e-user.sh` lease/expiry/revoke/batch/read-deny | S3 |
+| S6 | Lease-подтверждения: `grant_access`/`revoke_access`, `policy.Lease` (screen, window_id или `*`-сессия, actions, TTL, expires_at, id), `Policy.Check` с учётом lease и запретом обхода `read`; `lease_id` в write-тулах; `batch` (≤50 действий, только write-тулы ввода/фокуса/ref, один confirm/lease, stop-on-error, per-action audit с `batch_id`/`lease_id`); тесты policy/lease/batch/audit + обновление описаний схем. | `internal/policy/policy.go`, `lease.go` (новый), `internal/app/app.go`, `access.go` (новый), `internal/audit/audit.go`, тесты `policy_test.go`, `lease_test.go`, `access_test.go`, `audit_test.go`, `mcp/server_test.go`, `scripts/e2e-user.sh` | `go test ./...`; `./scripts/e2e-user.sh` lease/expiry/revoke/batch/read-deny | S3 |
 | S7 | Синхронизация контракта и релиз: обновить `dsh-plugin` (COMMANDS на все новые тулы, версия, README, строка ROUTING_TEXT про координаты/окно/lease), `README.md`, `docs/design.md`; проверить количество тулов; полный verify gate; собрать `bin/computer-used`; задеплоить: nixos-config `ch`/`nixos-rebuild build` → switch, коммит/пуш репозитория, обновить pinned SHA плагина в `~/.agent` при изменении `dsh-plugin`, `agent-core profile sync --force`, перезапуск DSH/agent-core для нового MCP-бинаря; e2e `:99` и `:0` после деплоя. | `dsh-plugin/index.js`, `dsh-plugin/README.md`, `dsh-plugin/package.json`, `README.md`, `docs/design.md`, `scripts/*`, `bin/computer-used` (пересборка) | `go vet ./... && go test ./... && test -z "$(gofmt -l .)"`; `./scripts/e2e-99.sh`; `./scripts/e2e-user.sh`; `computer-used tools | jq 'length'`; nix build/switch exit 0; проверка нового процесса MCP | S1–S6 |
 
 ## Decisions
@@ -218,12 +219,12 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | S3: `WindowSelector` (`window_id`/`title`/`app`) и `focus_window` (+ совместимый `focus`), проверка фокуса через `xdotool getactivewindow`/`wmctrl` на `:99` и `hyprctl activewindow` на `:0`, мьютекс ввода на экран, `window_id` в `click/drag/scroll/type/key` с window-relative координатами и ошибками `OUT_OF_BOUNDS`/`FOCUS_FAILED`/`FOCUS_MISMATCH`; на `:0` `MovePointer` переведён на шаги ≤25 px с обратной связью по `hyprctl cursorpos`, а `withUSLayout` временно переключает клавиатуры Hyprland на US и возвращает исходную раскладку; всего 20 тулов | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `./scripts/e2e-99.sh` exit 0 ×3; `./scripts/e2e-user.sh` exit 0 ×2 |
 | S4: общий `semanticSession` (`internal/screen/semantic.go`) для `:99` и `:0`; `User` semanticEnv через сессионную шину и `org.a11y.Bus.GetAddress`; `Snapshot/Find/ClickRef/SetValue/Apps` на `:0`; структурированные `A11Y_UNAVAILABLE`/`A11Y_TIMEOUT` (JSON `code`/`reason`/`hint`); `capabilities` показывает `a11y.available=true`/`apps=true`/`launch=false`; тесты `semantic_test.go` (парсинг, шина, capability, apps/snapshot/find/ref, пустое дерево, таймаут `run`, `isEmptyTree`) | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0, `go build` ok; `./scripts/e2e-user.sh` exit 0 (capabilities, apps=5, snapshot Throne 174 refs, NoSuchApp→`A11Y_UNAVAILABLE`); `./scripts/e2e-99.sh` exit 0 |
 | S5: `User.Launch` в `internal/screen/launch.go`: `systemd-run --user --collect --unit=computer-use-launch-<...>` с env сессии `:0`, лог `~/.cache/computer-use/launch-user.log` (`600`), fallback `setsid` (`fallback:true`), возврат `pid/unit/log`; `Agent.Launch` возвращает `LaunchResult` (`pid/log`); `launch` в app отдаёт JSON для обоих экранов; `User.Capabilities` — `launch:true`, `confirm:true` на `:0`; тесты `launch_test.go`; `scripts/e2e-user.sh` проверяет CONFIRM_REQUIRED, systemd-run, окно, env сессии, лог и закрытие; `scripts/e2e-99.sh` парсит новый JSON | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0, `go build` ok; `./scripts/e2e-user.sh` exit 0 (S5 launch + S4 + S3); `./scripts/e2e-99.sh` exit 0 (S2/S3) |
+| S6: `Grant`/`Revoke` leases в памяти (`internal/policy/lease.go`: окно или `"*"`, whitelist действий, TTL 1–900 с, по умолчанию 60); `Policy.Check` проверяет lease после `confirm` и запрещает обход `read`; `grant_access`/`revoke_access`/`batch` в `internal/app/access.go` (batch 1–50 write-шагов, вложенные `confirm`/`lease_id`/batch/launch запрещены, stop-on-error `BATCH_STOPPED`, `audit.LeaseID`/`BatchID` в каждой записи); тесты `lease_test.go`, `access_test.go`, `audit_test.go`, MCP-сессия grant→revoke; всего 23 тула | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0, `go build` ok; `./scripts/e2e-user.sh` exit 0 (MCP: lease type/key, отказ по окну/действию, revoke и TTL→CONFIRM_REQUIRED, session lease, batch с lease, stop-on-error, валидация, `read`-deny, аудит `lease_id`/`batch_id`); `./scripts/e2e-99.sh` exit 0 |
 
 ### Doing
-- S5 завершён; переход к S6.
+- S6 завершён; переход к S7 (синхронизация dsh-plugin/README/design, релиз).
 
 ### Next
-- S6: lease/batch (`grant_access`/`revoke_access`, `lease_id`, `batch` ≤50, stop-on-error, per-action audit).
 - S7: синхронизация `dsh-plugin`/README/design, сборка, деплой и проверка после деплоя.
 
 ### Blocked
@@ -278,3 +279,6 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | 2026-12-25 | S5 CLI: `launch user` (caps `launch:true`; без confirm → CONFIRM_REQUIRED; с confirm → JSON pid/unit/log), окно `CU_LAUNCH_ENV` в `windows user`, env-маркер содержит все переменные сессии, `systemctl --user stop <unit>` закрывает окно | 0 |
 | 2026-12-25 | S5 e2e: `./scripts/e2e-user.sh` (CONFIRM_REQUIRED, systemd-run launch, ожидание окна, env из процесса, лог, остановка unit, cleanup, плюс S4/S3) | 0 |
 | 2026-12-25 | S5 регрессия: `./scripts/e2e-99.sh` после обновления парсинга JSON-ответа launch | 0 |
+| 2026-12-25 | S6: `gofmt -l .` (пусто), `go vet ./...`, `go test ./...` (policy/lease, app/access, audit, mcp grant/revoke/batch), `go build -o bin/computer-used ./cmd/computer-used`, `bash -n scripts/e2e-user.sh` | 0 |
+| 2026-12-25 | S6 e2e: `./scripts/e2e-user.sh` — постоянная MCP-сессия: lease type+key на `:0` выполнил команду, чужое окно/действие/без `window_id` → `POLICY_DENIED`, revoke → `CONFIRM_REQUIRED`, TTL 1 с → `CONFIRM_REQUIRED`, session lease, batch с lease, stop-on-error шаг 2/2 и 2/3, 7 кейсов валидации, `read`-deny, `lease_id`/`batch_id` в audit.jsonl; cleanup фокуса и раскладки | 0 |
+| 2026-12-25 | S6 регрессия: `./scripts/e2e-99.sh` (S3/S2 на `:99`) | 0 |

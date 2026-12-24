@@ -46,11 +46,20 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
 | Экран | Чтение | Ввод | По умолчанию |
 |---|---|---|---|
 | `:99` | да | да | `full` |
-| `:0` | да | по подтверждению | `read` |
+| `:0` | да | по подтверждению | `confirm` |
 
 Режимы: `read` (только чтение), `confirm` (ввод требует `confirm=true` в аргументе),
 `full`. Каждое действие пишется в аудит-лог `~/.local/state/computer-use/audit.jsonl`.
 Стоп-кран: `computer-used stop` / env `CU_DISABLE=1`.
+
+Точечное подтверждение (v2): `grant_access` с `confirm:true` выдаёт in-memory lease
+на окно или `"*"`-сессию (`window_id`, `actions`, `ttl_sec` 1–900, по умолчанию 60);
+write-инструменты принимают `lease_id` вместо `confirm:true`, а `Policy.Check`
+проверяет screen, window, action и срок. `revoke_access` отзывает lease; `read`
+запрещает всё, включая валидный lease и confirm. `batch` выполняет 1–50 write-шагов
+с одним верхним `confirm`/lease, без вложенных `confirm`/`lease_id`/launch/batch,
+останавливается на первой ошибке (`BATCH_STOPPED`) и пишет в аудит `lease_id` и
+`batch_id` для каждого шага и обёртки.
 
 ## MCP-инструменты (v1)
 
@@ -159,3 +168,4 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
 | 2026-12-25 | `./scripts/e2e-user.sh` ×2 (фокус title/app/id, type/key в окно после смены фокуса, click, window_screenshot 323x1021 = пересечение частично видимого окна с монитором, ошибки, cleanup) | exit 0 ×2 |
 | 2026-12-25 | S4 v2: общий слой `semanticSession` (`internal/screen/semantic.go`) для `:99` и `:0`; `User` использует сессионную шину и `org.a11y.Bus.GetAddress`; `Apps/Snapshot/Find/ClickRef/SetValue` на `:0`; ошибки `A11Y_UNAVAILABLE`/`A11Y_TIMEOUT` — компактный JSON с `reason`/`hint` | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `e2e-user` exit 0 (capabilities a11y/apps, apps=5, snapshot Throne 174 refs, NoSuchApp→`A11Y_UNAVAILABLE`); `e2e-99` exit 0 |
 | 2026-12-25 | S5 v2: `User.Launch` (`internal/screen/launch.go`): `systemd-run --user --collect` с env сессии `:0`, лог `launch-user.log`, fallback `setsid`; `Agent.Launch` возвращает `LaunchResult`; `launch` в app для `:0`/`:99` отдаёт структурированный JSON (`pid/unit/log`), на `:0` требует `confirm:true`; `User.Capabilities` показывает `launch:true` | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `e2e-user` exit 0 (launch env/окно/лог/остановка + S4/S3); `e2e-99` exit 0 (парсинг нового JSON launch) |
+| 2026-12-25 | S6 v2: lease/batch (`internal/policy/lease.go`, `Policy.Check`, `internal/app/access.go`): `grant_access`/`revoke_access` (окно или `"*"`, whitelist действий, TTL 1–900 с), `lease_id` в write-тулах, `batch` 1–50 шагов со stop-on-error и per-action аудитом `lease_id`/`batch_id`; `read` не обходится; всего 23 тула | `gofmt -l .` пусто, `go test ./...` exit 0 (policy/lease, app/access, audit, mcp), `go vet ./...` exit 0; `./scripts/e2e-user.sh` exit 0 (MCP lease/revoke/TTL/session/batch/валидация/read-deny/аудит, плюс S5/S4/S3); `./scripts/e2e-99.sh` exit 0 |

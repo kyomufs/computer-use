@@ -12,12 +12,14 @@ import (
 
 // Entry — одна запись журнала.
 type Entry struct {
-	Time   string `json:"ts"`
-	Tool   string `json:"tool"`
-	Screen string `json:"screen,omitempty"`
-	Args   any    `json:"args,omitempty"`
-	OK     bool   `json:"ok"`
-	Error  string `json:"error,omitempty"`
+	Time    string `json:"ts"`
+	Tool    string `json:"tool"`
+	Screen  string `json:"screen,omitempty"`
+	Args    any    `json:"args,omitempty"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	LeaseID string `json:"lease_id,omitempty"`
+	BatchID string `json:"batch_id,omitempty"`
 }
 
 // Log — append-only JSONL-файл.

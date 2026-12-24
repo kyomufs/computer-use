@@ -229,10 +229,10 @@ func TestToolRegistryS2(t *testing.T) {
 	for _, name := range a.ToolNames() {
 		names[name] = true
 	}
-	if len(names) != 20 {
-		t.Fatalf("want 20 tools, got %d", len(names))
+	if len(names) != 23 {
+		t.Fatalf("want 23 tools, got %d", len(names))
 	}
-	for _, want := range []string{"screenshot", "window_screenshot", "displays", "capabilities", "focus_window"} {
+	for _, want := range []string{"screenshot", "window_screenshot", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch"} {
 		if !names[want] {
 			t.Fatalf("missing tool %q", want)
 		}

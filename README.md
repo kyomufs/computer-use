@@ -7,7 +7,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 ## Что умеет
 
-20 инструментов (`computer-used tools`):
+23 инструмента (`computer-used tools`):
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
@@ -20,6 +20,8 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI `:99`) | `agent-desktop` (AT-SPI пользовательской сессии) |
 | `apps` | `agent-desktop list-apps` | `agent-desktop list-apps` (шина `:0`) |
 | `launch` | запуск с env `:99` | `systemd-run --user` в сессии `:0` (fallback `setsid`), `confirm:true` |
+| `grant_access` / `revoke_access` | lease на окно или `"*"`-сессию (`screen`, `window_id`, `actions`, `ttl_sec`) | то же (требует `confirm:true`, TTL 1–900 с) |
+| `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error | то же |
 | `wait_for`, `audit_tail` | оба | оба |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
@@ -39,6 +41,16 @@ scrolling-layout Hyprland); `source_rect_logical` показывает точн�
 Политика: `:99` — полный доступ; `:0` — по умолчанию `confirm` (запись требует
 `confirm: true`), `read` запрещает ввод. Каждый вызов пишется в
 `~/.local/state/computer-use/audit.jsonl`.
+
+Подтверждение можно выдавать точечно: `grant_access` с `confirm:true` создаёт
+lease на окно (или на всю сессию с `window_id:"*"`) со списком действий и TTL
+(1–900 с, по умолчанию 60). Write-инструменты принимают `lease_id` вместо
+`confirm:true`; lease проверяется по screen/window/action и сроку, `revoke_access`
+отзывает его. `read`-режим никогда не обходится lease или confirm. `batch`
+выполняет 1–50 write-действий (`focus_window`/`focus`, `click`, `drag`, `scroll`,
+`type`, `key`, `click_ref`, `set_value`) последовательно с одним `confirm` или
+lease, останавливается на первой ошибке (`BATCH_STOPPED: шаг ...`) и пишет в
+аудит `batch_id`/`lease_id` для каждого шага и обёртки.
 
 На `:0` семантические инструменты работают через пользовательскую AT-SPI-шину:
 адрес берётся у `org.a11y.Bus` на сессионной шине и пингуется на каждом вызове.

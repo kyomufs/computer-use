@@ -31,12 +31,14 @@ var (
 type Policy struct {
 	User  Mode
 	Agent Mode
+	// Leases — in-memory менеджер подтверждений; nil допустим для режимов без lease.
+	Leases *LeaseManager
 }
 
 // FromEnv читает режимы из CU_USER_MODE и CU_AGENT_MODE.
 // По умолчанию: :0 — confirm, :99 — full.
 func FromEnv() Policy {
-	p := Policy{User: Confirm, Agent: Full}
+	p := Policy{User: Confirm, Agent: Full, Leases: NewLeaseManager()}
 	if m := Mode(strings.TrimSpace(os.Getenv("CU_USER_MODE"))); m != "" {
 		p.User = m
 	}
@@ -54,7 +56,8 @@ func (p Policy) modeFor(screen string) Mode {
 }
 
 // Check проверяет действие. write=true для любого ввода (клик, ввод текста, фокус).
-func (p Policy) Check(screen string, write, confirm bool) error {
+// use (опционально) задаёт lease_id, окно и действие для проверки аренды.
+func (p Policy) Check(screen string, write, confirm bool, uses ...LeaseUse) error {
 	if !write {
 		return nil
 	}
@@ -66,7 +69,28 @@ func (p Policy) Check(screen string, write, confirm bool) error {
 		if confirm {
 			return nil
 		}
-		return fmt.Errorf("%w: экран %q в режиме confirm — передай confirm=true, если действие согласовано с пользователем", ErrConfirm, screen)
+		var use LeaseUse
+		if len(uses) > 0 {
+			use = uses[0]
+		}
+		id := strings.TrimSpace(use.LeaseID)
+		if id == "" {
+			return fmt.Errorf("%w: экран %q в режиме confirm — передай confirm=true или lease_id, если действие согласовано с пользователем", ErrConfirm, screen)
+		}
+		lease, ok := p.Leases.active(id)
+		if !ok {
+			return fmt.Errorf("%w: lease %q не найден, отозван или истёк — передай confirm=true или получи новый grant_access", ErrConfirm, id)
+		}
+		if lease.Screen != screen {
+			return fmt.Errorf("%w: lease %q выдан для экрана %q, а не %q", ErrDenied, id, lease.Screen, screen)
+		}
+		if !lease.allowsWindow(use.WindowID) {
+			return fmt.Errorf("%w: lease %q ограничен окном %q, действие на окне %q запрещено", ErrDenied, id, lease.WindowID, use.WindowID)
+		}
+		if !lease.allowsAction(use.Action) {
+			return fmt.Errorf("%w: lease %q не разрешает действие %q (разрешено: %s)", ErrDenied, id, use.Action, strings.Join(lease.Actions, ", "))
+		}
+		return nil
 	case Read:
 		return fmt.Errorf("%w: экран %q только для чтения (CU_USER_MODE=read)", ErrDenied, screen)
 	default:
