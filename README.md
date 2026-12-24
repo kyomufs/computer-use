@@ -136,7 +136,10 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
   `POST /computer-use/view` открывает `vncviewer` на `:0` (интерактивное окно:
   клики и клавиши уходят в `:99`; при выключенном computer-use вернёт 409).
 - **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
-  `:0` — только для Wayland-native задач или по явной просьбе пользователя».
+  `:0` — только для Wayland-native задач или по явной просьбе пользователя»,
+  а также про логические координаты и `window_id`-relative ввод,
+  `window_screenshot` → vision вместо OCR и `grant_access`/`revoke_access`/`batch`
+  (lease, TTL, `read`-deny).
 - **ToolMap**: строка `Computer-use (desktop)` с `mcp__computer-use__*`.
 - Маршруты (только owner): `GET /computer-use/status`,
   `POST /computer-use/view`.
@@ -144,8 +147,9 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
 Установка в профиль DSH:
 
 1. В `~/.agent/agents/dsh/package.json` (шаблон): зависимость
-   `dsh-computer-use: file:/home/kyomufs/projects/computer-use/dsh-plugin` и
-   бандл `dsh-computer-use`.
+   `dsh-computer-use: github:kyomufs/computer-use#<commit>::path:dsh-plugin`
+   (для локальной разработки — `file:/home/kyomufs/projects/computer-use/dsh-plugin`)
+   и бандл `dsh-computer-use`.
 2. В `cordis.patch.yml.tmpl` — только config-override:
    `- id: computer-use`, `name: dsh-computer-use`, `config: {enabled: true}`.
    Строку с `id: computer-use` в `insert` шаблона добавлять **нельзя**:

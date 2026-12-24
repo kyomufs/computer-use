@@ -31,7 +31,9 @@ Computer-use tools (mcp__computer-use__*) take a required \`screen\` argument: \
 - Work on \`screen: "agent"\` (:99) by default: launch apps, browse, take screenshots, inspect and drive UI there.
 - Use \`screen: "user"\` (:0) only when the task concerns something that exists only on the real desktop (a Wayland/Hyprland app, the user's live session state) or when the user explicitly asks you to work on :0.
 - Always follow the user: if they name :0 or :99, use that screen.
-- Input on :0 needs \`confirm: true\` in confirm mode; never confirm user-screen actions the user did not ask for.`
+- Coordinates in \`windows\`/input are logical compositor coordinates. Call \`window_screenshot\` (or \`screenshot\` with \`window_id\`/\`region\`/\`display\`) to get a local PNG \`path\` for vision, plus \`source_rect_logical\`, \`image_px\`, \`monitor\`, \`scale\`, \`transform\`, \`occluded\`/\`occluded_by\` metadata; OCR is not available.
+- Pass \`window_id\` to \`click\`/\`drag\`/\`scroll\`/\`type\`/\`key\` to use window-relative coordinates; the server focuses the window and checks focus before input. Use \`focus_window\` with exactly one of \`window_id\`/\`title\`/\`app\`; \`displays\` lists monitors and \`capabilities\` reports what the screen supports.
+- Input on :0 needs \`confirm: true\` in confirm mode; never confirm user-screen actions the user did not ask for. For repeated related actions use \`grant_access\` (window or \`"*"\` session, action list, TTL), pass the returned \`lease_id\` instead of separate confirms, and \`revoke_access\` when done. Use \`batch\` for up to 50 sequential input/focus steps under one confirm or lease; it stops on the first error. \`read\` mode never allows input.`
 
 const COMMANDS = [
   { name: 'computer-used', label: 'computer-used', group: 'Agent core', hint: 'build it in ~/projects/computer-use' },
