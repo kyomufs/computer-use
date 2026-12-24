@@ -98,6 +98,8 @@ type Capabilities struct {
 }
 
 // run выполняет команду с окружением и таймаутом, возвращает stdout.
+// По истечении таймаута ошибка оборачивает errSemanticTimeout, чтобы
+// семантический слой мог отличить зависание приложения от его ошибки.
 func run(env []string, timeout time.Duration, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -109,6 +111,12 @@ func run(env []string, timeout time.Duration, name string, args ...string) ([]by
 	err := cmd.Run()
 	if err != nil {
 		msg := strings.TrimSpace(errb.String())
+		if ctx.Err() == context.DeadlineExceeded {
+			if msg != "" {
+				return out.Bytes(), fmt.Errorf("%s %s: %w after %s: %s", name, strings.Join(args, " "), errSemanticTimeout, timeout, msg)
+			}
+			return out.Bytes(), fmt.Errorf("%s %s: %w after %s", name, strings.Join(args, " "), errSemanticTimeout, timeout)
+		}
 		if msg != "" {
 			return out.Bytes(), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, msg)
 		}

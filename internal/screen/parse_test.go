@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"os/exec"
 	"testing"
 )
 
@@ -150,7 +151,7 @@ func TestRectIntersects(t *testing.T) {
 }
 
 func TestUserCapabilities(t *testing.T) {
-	u := &User{}
+	u := &User{sem: okSession()}
 	cap, err := u.Capabilities()
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +159,21 @@ func TestUserCapabilities(t *testing.T) {
 	if cap.Screen != "user" || !cap.Displays || !cap.Screenshot || !cap.Windows || !cap.Focus || !cap.Input {
 		t.Fatalf("unexpected user caps: %+v", cap)
 	}
-	if cap.A11y.Available || cap.Apps || cap.Launch {
-		t.Fatalf("user a11y/apps/launch should be unavailable in S1: %+v", cap)
+	if !cap.A11y.Available || cap.A11y.Reason != "" || !cap.Apps {
+		t.Fatalf("user a11y/apps should be available with a live bus: %+v", cap)
+	}
+	if cap.Launch {
+		t.Fatalf("user launch must stay unsupported until S5: %+v", cap)
+	}
+
+	broken := okSession()
+	broken.lookup = func(string) (string, error) { return "", exec.ErrNotFound }
+	u2 := &User{sem: broken}
+	cap, err = u2.Capabilities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap.A11y.Available || cap.A11y.Reason == "" || cap.A11y.Hint == "" || cap.Apps || cap.Launch {
+		t.Fatalf("broken bus must disable a11y/apps with reason/hint: %+v", cap)
 	}
 }

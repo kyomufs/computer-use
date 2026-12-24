@@ -742,7 +742,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "snapshot",
-			Description: "Семантическое дерево приложения через AT-SPI (только экран agent). Возвращает @ref для click_ref/set_value.",
+			Description: "Семантическое дерево приложения через AT-SPI (agent :99 и user :0). Возвращает @ref для click_ref/set_value; пустое дерево/недоступность — A11Y_UNAVAILABLE, таймаут — A11Y_TIMEOUT (JSON reason/hint; фолбэк — window_screenshot и vision).",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen": screenEnum(), "app": map[string]any{"type": "string", "description": "Имя приложения (опционально)"},
 			}, "required": []string{"screen"}},
@@ -761,7 +761,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "find",
-			Description: "Найти элементы по role/name/text в AT-SPI-дереве (только agent).",
+			Description: "Найти элементы по role/name/text в AT-SPI-дереве (agent :99 и user :0).",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen": screenEnum(), "app": map[string]any{"type": "string"},
 				"role": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
@@ -781,7 +781,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "click_ref",
-			Description: "Кликнуть элемент по @ref из snapshot (только agent).",
+			Description: "Кликнуть элемент по @ref из snapshot (agent :99 и user :0); запись на user требует confirm:true.",
 			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum(), "ref": map[string]any{"type": "string"}, "confirm": confirmProp()}, "required": []string{"screen", "ref"}},
 			Write:       true,
 			Run: func(a *App, args map[string]any) (Result, error) {
@@ -797,7 +797,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "set_value",
-			Description: "Установить значение поля по @ref (только agent).",
+			Description: "Установить значение поля по @ref (agent :99 и user :0); запись на user требует confirm:true.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen": screenEnum(), "ref": map[string]any{"type": "string"}, "value": map[string]any{"type": "string"}, "confirm": confirmProp(),
 			}, "required": []string{"screen", "ref", "value"}},
@@ -867,7 +867,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "apps",
-			Description: "Приложения с деревом доступности (только экран agent): name, pid, presentation.",
+			Description: "Приложения с деревом доступности на AT-SPI-шине (agent :99 и user :0): name, pid, presentation.",
 			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))

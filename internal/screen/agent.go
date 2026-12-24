@@ -1,8 +1,6 @@
 package screen
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,6 +19,7 @@ type Agent struct {
 	bus     string
 	core    string
 	atspi   string
+	sem     *semanticSession
 }
 
 // NewAgent собирает окружение :99. Переопределение: CU_AGENT_XDG_RUNTIME_DIR,
@@ -29,13 +28,15 @@ func NewAgent() *Agent {
 	display := envOr("CU_AGENT_DISPLAY", ":99")
 	runtime := envOr("CU_AGENT_XDG_RUNTIME_DIR", "/run/user/1000/cu99")
 	bus := envOr("CU_AGENT_DBUS_ADDRESS", "unix:path="+filepath.Join(runtime, "bus"))
-	return &Agent{
+	a := &Agent{
 		display: display,
 		runtime: runtime,
 		bus:     bus,
 		core:    os.Getenv("AT_SPI2_CORE"),
 		atspi:   envOr("CU_AGENT_AT_SPI_ADDRESS", ""),
 	}
+	a.sem = newAgentSemantics(a)
+	return a
 }
 
 // baseEnv — окружение :99 без шины доступности: пиксели, окна и ввод.
@@ -49,63 +50,6 @@ func (a *Agent) baseEnv() []string {
 		kv = append(kv, "XDG_DATA_DIRS="+a.core+"/share:/run/current-system/sw/share")
 	}
 	return unsetEnv(setEnv(os.Environ(), kv...), "AT_SPI_BUS_ADDRESS")
-}
-
-// semanticEnv — окружение для AT-SPI. Адрес шины перепроверяется на каждом
-// вызове: после перезапуска agent-screen старый адрес мёртв, а молчаливый
-// откат на сессионную шину показал бы агенту окна :0 вместо :99.
-func (a *Agent) semanticEnv() ([]string, error) {
-	addr, err := a.atspiAddress()
-	if err != nil {
-		return nil, err
-	}
-	return setEnv(a.baseEnv(), "AT_SPI_BUS_ADDRESS="+addr), nil
-}
-
-func (a *Agent) atspiAddress() (string, error) {
-	addr := a.atspi
-	if addr == "" {
-		addr = queryATSPIAddress(a.bus)
-	}
-	if addr == "" {
-		return "", fmt.Errorf("шина доступности :99 не отвечает: запущен ли agent-screen?")
-	}
-	// Проверяем не файл сокета (лаунчер создаёт его лениво), а живое
-	// соединение: Ping попутно активирует лаунчер.
-	if err := pingBus(addr); err != nil {
-		return "", fmt.Errorf("шина доступности :99 не отвечает (%s): %w", addr, err)
-	}
-	return addr, nil
-}
-
-func pingBus(addr string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "dbus-send", "--bus="+addr, "--print-reply",
-		"--dest=org.freedesktop.DBus", "/", "org.freedesktop.DBus.Peer.Ping")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// queryATSPIAddress спрашивает адрес шины доступности у лаунчера at-spi2-core.
-func queryATSPIAddress(bus string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "dbus-send", "--bus="+bus, "--print-reply",
-		"--dest=org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus.GetAddress")
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	s := string(out)
-	i, j := strings.IndexByte(s, '"'), strings.LastIndexByte(s, '"')
-	if i < 0 || j <= i {
-		return ""
-	}
-	return strings.TrimSpace(s[i+1 : j])
 }
 
 func (a *Agent) Screenshot(opts ScreenshotOptions) (ScreenshotResult, error) {
@@ -213,22 +157,8 @@ func (a *Agent) Capabilities() (Capabilities, error) {
 		Screen: "agent", Displays: true, Screenshot: true, Windows: true,
 		Focus: true, Input: true, Launch: true,
 	}
-	if _, err := exec.LookPath("agent-desktop"); err != nil {
-		cap.A11y = A11yCapability{
-			Reason: "agent-desktop не найден в PATH",
-			Hint:   "установи agent-desktop (agent-core profile sync)",
-		}
-		return cap, nil
-	}
-	if _, err := a.atspiAddress(); err != nil {
-		cap.A11y = A11yCapability{
-			Reason: err.Error(),
-			Hint:   "проверь, что agent-screen запущен и AT-SPI-шина :99 отвечает",
-		}
-		return cap, nil
-	}
-	cap.A11y = A11yCapability{Available: true}
-	cap.Apps = true
+	cap.A11y = a.semantics().capability()
+	cap.Apps = cap.A11y.Available
 	return cap, nil
 }
 
@@ -359,109 +289,19 @@ func (a *Agent) Key(combo string) error {
 	return err
 }
 
-func (a *Agent) agentDesktop(timeout time.Duration, args ...string) (any, error) {
-	env, err := a.semanticEnv()
-	if err != nil {
-		return nil, err
+func (a *Agent) semantics() *semanticSession {
+	if a.sem == nil {
+		a.sem = newAgentSemantics(a)
 	}
-	out, err := run(env, timeout, "agent-desktop", args...)
-	var v any
-	if jerr := json.Unmarshal(out, &v); jerr == nil {
-		// agent-desktop печатает ошибку JSON'ом и выходит с кодом 1: без разбора
-		// остаётся бесполезное «exit status 1».
-		if m, ok := v.(map[string]any); ok {
-			if okv, _ := m["ok"].(bool); !okv {
-				if e, _ := m["error"].(map[string]any); e != nil {
-					return nil, fmt.Errorf("agent-desktop %s: %v: %v", strings.Join(args, " "), e["code"], e["message"])
-				}
-			}
-		}
-		if err == nil {
-			return v, nil
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	return string(out), nil
-}
-
-// resolveApp приводит имя к тому, что знает agent-desktop: list-apps отдаёт
-// имена вида ".zenity-wrapped", а агент зовёт приложение "zenity".
-func (a *Agent) resolveApp(query string) string {
-	if query == "" {
-		return ""
-	}
-	v, err := a.agentDesktop(5*time.Second, "list-apps")
-	if err != nil {
-		return query
-	}
-	data, _ := unwrap(v).(map[string]any)
-	apps, _ := data["apps"].([]any)
-	names := make([]string, 0, len(apps))
-	for _, it := range apps {
-		if m, ok := it.(map[string]any); ok {
-			if n, ok := m["name"].(string); ok {
-				names = append(names, n)
-			}
-		}
-	}
-	for _, n := range names {
-		if strings.EqualFold(n, query) {
-			return n
-		}
-	}
-	q := strings.ToLower(query)
-	for _, n := range names {
-		if strings.Contains(strings.ToLower(n), q) {
-			return n
-		}
-	}
-	return query
+	return a.sem
 }
 
 func (a *Agent) Snapshot(app string) (any, error) {
-	app = a.resolveApp(app)
-	args := []string{"snapshot", "--compact"}
-	if app != "" {
-		args = append(args, "--app", app)
-	}
-	v, err := a.agentDesktop(15*time.Second, args...)
-	if err != nil {
-		return nil, err
-	}
-	return unwrap(v), nil
+	return a.semantics().snapshot(app)
 }
 
 func (a *Agent) Find(app, role, name, text string) (any, error) {
-	app = a.resolveApp(app)
-	args := []string{"find"}
-	if app != "" {
-		args = append(args, "--app", app)
-	}
-	if role != "" {
-		args = append(args, "--role", role)
-	}
-	if name != "" {
-		args = append(args, "--name", name)
-	}
-	if text != "" {
-		args = append(args, "--text", text)
-	}
-	v, err := a.agentDesktop(15*time.Second, args...)
-	if err != nil {
-		return nil, err
-	}
-	return unwrap(v), nil
-}
-
-// Apps — приложения с деревом доступности на :99.
-func (a *Agent) Apps() (any, error) {
-	v, err := a.agentDesktop(5*time.Second, "list-apps")
-	if err != nil {
-		return nil, err
-	}
-	return unwrap(v), nil
+	return a.semantics().find(app, role, name, text)
 }
 
 // Launch запускает программу на :99 с окружением экрана (своя dbus и AT-SPI —
@@ -476,7 +316,7 @@ func (a *Agent) Launch(name string, args []string) (int, error) {
 		return 0, fmt.Errorf("launch: %w", err)
 	}
 	defer f.Close()
-	env, err := a.semanticEnv()
+	env, err := a.semantics().env()
 	if err != nil {
 		return 0, err
 	}
@@ -495,27 +335,15 @@ func (a *Agent) Launch(name string, args []string) (int, error) {
 	return pid, nil
 }
 
+// Apps — приложения с деревом доступности на :99.
+func (a *Agent) Apps() (any, error) {
+	return a.semantics().apps()
+}
+
 func (a *Agent) ClickRef(ref string) error {
-	_, err := a.agentDesktop(15*time.Second, "click", ref)
-	return err
+	return a.semantics().clickRef(ref)
 }
 
 func (a *Agent) SetValue(ref, value string) error {
-	_, err := a.agentDesktop(15*time.Second, "set-value", ref, value)
-	return err
-}
-
-// unwrap достаёт поле data из ответа agent-desktop ({"ok":true,"data":...}),
-// при ошибке возвращает сам ответ как есть.
-func unwrap(v any) any {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return v
-	}
-	if okv, _ := m["ok"].(bool); okv {
-		if data, has := m["data"]; has {
-			return data
-		}
-	}
-	return v
+	return a.semantics().setValue(ref, value)
 }

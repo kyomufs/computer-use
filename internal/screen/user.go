@@ -11,27 +11,37 @@ import (
 	"time"
 )
 
-// User — реальный экран пользователя :0 (Hyprland). Только чтение + ввод через ydotool.
+// User — реальный экран пользователя :0 (Hyprland). Чтение/ввод как в v1, плюс
+// семантика AT-SPI пользовательской сессии и запуск программ (S5).
 // Снимок делает grim (весь bounding box всех мониторов), окна — hyprctl, ввод — uinput.
 type User struct {
 	env []string
+	sem *semanticSession
 }
 
-// NewUser собирает окружение :0: XDG_RUNTIME_DIR=/run/user/1000, Wayland, Hyprland-подпись,
-// сокет ydotoold. Переопределяется через CU_USER_XDG_RUNTIME_DIR / CU_WAYLAND_DISPLAY /
-// CU_HYPRLAND_INSTANCE_SIGNATURE / CU_YDOTOOL_SOCKET.
+// NewUser собирает окружение :0: XDG_RUNTIME_DIR=/run/user/1000, Wayland,
+// Hyprland-подпись, сокет ydotoold, сессионная DBus-шина и DISPLAY=:0. Это же
+// окружение используется для AT-SPI (плюс свежий AT_SPI_BUS_ADDRESS) и launch.
+// Переопределяется через CU_USER_XDG_RUNTIME_DIR / CU_WAYLAND_DISPLAY /
+// CU_HYPRLAND_INSTANCE_SIGNATURE / CU_YDOTOOL_SOCKET / CU_USER_DISPLAY.
 func NewUser() *User {
 	runtime := envOr("CU_USER_XDG_RUNTIME_DIR", "/run/user/1000")
 	wayland := envOr("CU_WAYLAND_DISPLAY", detectWayland(runtime))
 	sig := envOr("CU_HYPRLAND_INSTANCE_SIGNATURE", detectHyprSig(runtime))
 	sock := envOr("CU_YDOTOOL_SOCKET", filepath.Join(runtime, ".ydotool_socket"))
+	display := envOr("CU_USER_DISPLAY", ":0")
 	env := setEnv(os.Environ(),
 		"XDG_RUNTIME_DIR="+runtime,
 		"WAYLAND_DISPLAY="+wayland,
 		"HYPRLAND_INSTANCE_SIGNATURE="+sig,
 		"YDOTOOL_SOCKET="+sock,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtime, "bus"),
+		"DISPLAY="+display,
+		"XDG_SESSION_TYPE=wayland",
 	)
-	return &User{env: env}
+	u := &User{env: env}
+	u.sem = newUserSemantics(u, runtime, os.Getenv("CU_USER_AT_SPI_ADDRESS"))
+	return u
 }
 
 func detectWayland(runtime string) string {
@@ -227,15 +237,13 @@ func (u *User) Displays() ([]Display, error) {
 }
 
 func (u *User) Capabilities() (Capabilities, error) {
-	return Capabilities{
+	cap := Capabilities{
 		Screen: "user", Displays: true, Screenshot: true, Windows: true,
-		Focus: true, Input: true, Launch: false, Apps: false,
-		A11y: A11yCapability{
-			Available: false,
-			Reason:    "AT-SPI для экрана user ещё не реализован",
-			Hint:      "используй window_screenshot/screenshot и визуальный анализ",
-		},
-	}, nil
+		Focus: true, Input: true, Launch: false,
+	}
+	cap.A11y = u.semantics().capability()
+	cap.Apps = cap.A11y.Available
+	return cap, nil
 }
 
 func (u *User) Windows() ([]Window, error) {
@@ -429,14 +437,33 @@ func (u *User) Key(combo string) error {
 	})
 }
 
-// Семантика на :0 в v1 не поддерживается: агент видит экран пикселями.
-func (u *User) Snapshot(app string) (any, error) { return nil, ErrUnsupported }
-func (u *User) Find(app, role, name, text string) (any, error) {
-	return nil, ErrUnsupported
+func (u *User) semantics() *semanticSession {
+	if u.sem == nil {
+		runtime := envOr("CU_USER_XDG_RUNTIME_DIR", "/run/user/1000")
+		u.sem = newUserSemantics(u, runtime, os.Getenv("CU_USER_AT_SPI_ADDRESS"))
+	}
+	return u.sem
 }
-func (u *User) ClickRef(ref string) error        { return ErrUnsupported }
-func (u *User) SetValue(ref, value string) error { return ErrUnsupported }
-func (u *User) Apps() (any, error)               { return nil, ErrUnsupported }
+
+// Semantics on :0 use the user's own AT-SPI session; when an app does not
+// expose a tree, callers get structured A11Y_UNAVAILABLE/A11Y_TIMEOUT errors
+// and should fall back to window_screenshot + vision/modlens.
+func (u *User) Snapshot(app string) (any, error) {
+	return u.semantics().snapshot(app)
+}
+
+func (u *User) Find(app, role, name, text string) (any, error) {
+	return u.semantics().find(app, role, name, text)
+}
+
+func (u *User) ClickRef(ref string) error { return u.semantics().clickRef(ref) }
+
+func (u *User) SetValue(ref, value string) error {
+	return u.semantics().setValue(ref, value)
+}
+
+func (u *User) Apps() (any, error) { return u.semantics().apps() }
+
 func (u *User) Launch(name string, args []string) (int, error) {
 	return 0, ErrUnsupported
 }

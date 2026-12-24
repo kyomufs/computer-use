@@ -17,8 +17,9 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
 | `click` / `drag` / `scroll` | `xdotool` | `ydotool` (шаги курсора с обратной связью) |
 | `type` / `key` | `xdotool` | `ydotool` (временно US-раскладка, затем возврат) |
-| `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI) | — |
-| `apps` / `launch` | `agent-desktop list-apps` / запуск с env `:99` | — |
+| `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI `:99`) | `agent-desktop` (AT-SPI пользовательской сессии) |
+| `apps` | `agent-desktop list-apps` | `agent-desktop list-apps` (шина `:0`) |
+| `launch` | запуск с env `:99` | — (пока только `:99`) |
 | `wait_for`, `audit_tail` | оба | оба |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
@@ -39,6 +40,14 @@ scrolling-layout Hyprland); `source_rect_logical` показывает точн�
 `confirm: true`), `read` запрещает ввод. Каждый вызов пишется в
 `~/.local/state/computer-use/audit.jsonl`.
 
+На `:0` семантические инструменты работают через пользовательскую AT-SPI-шину:
+адрес берётся у `org.a11y.Bus` на сессионной шине и пингуется на каждом вызове.
+Если приложение не публикует дерево, не найдено или не отвечает, возвращается
+компактная JSON-ошибка `A11Y_UNAVAILABLE` или `A11Y_TIMEOUT` с `reason`/`hint`
+(например, `snapshot` для `FlClash` без запущенного приложения отвечает
+`A11Y_UNAVAILABLE` за ~0.2 с). После такой ошибки агент переходит на
+`window_screenshot` → vision/modlens → `click` с `window_id`. OCR нет.
+
 ## Сборка и запуск
 
 ```sh
@@ -54,6 +63,8 @@ go build -o bin/computer-used ./cmd/computer-used
 |---|---|
 | `CU_AGENT_DISPLAY` | дисплей агента, `:99` |
 | `CU_AGENT_XDG_RUNTIME_DIR` | `XDG_RUNTIME_DIR` для `:99`, `/run/user/1000/cu99` |
+| `CU_USER_AT_SPI_ADDRESS` | готовый адрес AT-SPI-шины `:0` (иначе спрашивается у `org.a11y.Bus`) |
+| `CU_AGENT_AT_SPI_ADDRESS` | то же для `:99` |
 | `CU_USER_MODE` | `read` \| `confirm` \| `full` (по умолчанию `confirm`) |
 | `CU_AGENT_MODE` | то же для `:99` (по умолчанию `full`) |
 | `CU_AUDIT_PATH` | путь журнала |

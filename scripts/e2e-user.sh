@@ -122,8 +122,10 @@ assert caps.get("screen") == "user", caps
 for key in ("displays", "screenshot", "windows", "focus", "input"):
     assert caps.get(key) is True, (key, caps)
 a11y = caps.get("a11y")
-assert isinstance(a11y, dict) and isinstance(a11y.get("available"), bool), caps
-print(f"OK capabilities user: focus/input/screenshot/windows/displays=true, a11y.available={a11y['available']}")
+assert isinstance(a11y, dict) and a11y.get("available") is True, caps
+assert caps.get("apps") is True, caps
+assert caps.get("launch") is False, caps  # S5 включит launch
+print("OK capabilities user: focus/input/screenshot/windows/displays=true, a11y.available=true, apps=true, launch=false")
 PY
 
 call displays '{"screen":"user"}' >"$TMP/displays.json"
@@ -180,6 +182,61 @@ print(json.dumps({w["id"]: [w["x"], w["y"], w["w"], w["h"]] for w in wins}, sort
 PY
 )"
 echo "OK исходный фокус: ${PREV_FOCUS:-нет}"
+
+# --- S4: семантика AT-SPI на :0 (apps, snapshot доступного приложения, ошибки) ---
+call apps '{"screen":"user"}' >"$TMP/apps.json"
+python3 - "$TMP/apps.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert isinstance(d, dict) and isinstance(d.get("apps"), list) and d["apps"], d
+names = [a.get("name") for a in d["apps"] if isinstance(a, dict) and a.get("name")]
+assert names, d
+print(f"OK apps user: {len(names)} приложений на AT-SPI-шине: {', '.join(names[:8])}")
+PY
+
+# Несуществующее приложение — быстрый структурированный A11Y_UNAVAILABLE.
+expect_error '"code":"A11Y_UNAVAILABLE"' "$BIN" call snapshot '{"screen":"user","app":"NoSuchApp-e2e"}'
+
+# Snapshot доступного приложения: перебираем apps с шины до первого рабочего дерева.
+SNAP_OK=""
+while IFS=$'\t' read -r APP_NAME APP_ARGS; do
+  [ -n "$APP_NAME" ] || continue
+  set +e
+  "$BIN" call snapshot "$APP_ARGS" >"$TMP/snap.json" 2>"$TMP/snap.err"
+  rc=$?
+  set -e
+  COUNT=""
+  if [ "$rc" -eq 0 ]; then
+    set +e
+    COUNT="$(python3 - "$TMP/snap.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert isinstance(d, dict), d
+assert isinstance(d.get("ref_count"), int) and d["ref_count"] > 0, d
+assert d.get("tree"), d
+print(d["ref_count"])
+PY
+)"
+    rc=$?
+    set -e
+  fi
+  if [ "$rc" -eq 0 ] && [ -n "$COUNT" ]; then
+    SNAP_OK="$APP_NAME($COUNT refs)"
+    break
+  fi
+  echo "SKIP snapshot $APP_NAME: $(head -c 200 "$TMP/snap.err")"
+done < <(python3 - "$TMP/apps.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for a in d.get("apps", [])[:10]:
+    name = a.get("name") if isinstance(a, dict) else None
+    if not name:
+        continue
+    print(name + "\t" + json.dumps({"screen": "user", "app": name}, ensure_ascii=False))
+PY
+)
+[ -n "$SNAP_OK" ] || fail "snapshot :0 не сработал ни для одного приложения с шины"
+echo "OK snapshot user: $SNAP_OK"
 
 # --- Запуск двух xterm-зондов на :0 через systemd-run --user ---
 launch_probe() {
@@ -362,4 +419,4 @@ else:
     print("OK cleanup: раскладка окон восстановлена")
 PY
 
-echo "OK: e2e :0 (S3: фокус, window-relative ввод, метаданные, screenshot) пройден"
+echo "OK: e2e :0 (S4: AT-SPI semantics, S3: фокус, window-relative ввод, метаданные, screenshot) пройден"
