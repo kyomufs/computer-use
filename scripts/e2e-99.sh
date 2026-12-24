@@ -29,6 +29,18 @@ call() { "$BIN" call "$@"; }
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+launch_pid() {
+  python3 - "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert isinstance(d, dict), d
+pid = d.get("pid")
+assert isinstance(pid, int) and pid > 0, d
+assert isinstance(d.get("log"), str) and d["log"], d
+print(pid)
+PY
+}
+
 expect_error() {
   local pattern="$1"; shift
   local out rc
@@ -72,7 +84,7 @@ PY
 
 # --- Запуск окна-зонда на :99 ---
 call launch '{"screen":"agent","command":"xterm","args":["-class","CUE2E","-geometry","80x24+100+100"]}' >"$TMP/launch.txt"
-XPID="$(sed -n 's/^launch: pid \([0-9][0-9]*\)$/\1/p' "$TMP/launch.txt" | head -n1)"
+XPID="$(launch_pid "$TMP/launch.txt")" || fail "не удалось получить pid xterm: $(cat "$TMP/launch.txt")"
 [ -n "$XPID" ] || fail "не удалось получить pid xterm: $(cat "$TMP/launch.txt")"
 
 WIN_ID=""
@@ -197,7 +209,7 @@ PY
 
 # Окно 1: bash для ввода команд, class CueProbe, title CueProbe Title.
 call launch '{"screen":"agent","command":"xterm","args":["-class","CueProbe","-T","CueProbe Title","-geometry","40x8+10+10","-e","bash","--noprofile","--norc"]}' >"$TMP/probe1.txt"
-WPID1="$(sed -n 's/^launch: pid \([0-9][0-9]*\)$/\1/p' "$TMP/probe1.txt" | head -n1)"
+WPID1="$(launch_pid "$TMP/probe1.txt")" || fail "не удалось запустить xterm-зонд 1: $(cat "$TMP/probe1.txt")"
 [ -n "$WPID1" ] || fail "не удалось запустить xterm-зонд 1: $(cat "$TMP/probe1.txt")"
 EXTRA_PIDS+=("$WPID1")
 LINE="$(wait_window_for_pid "$WPID1" "$TMP/probe1-wins.json")" || fail "окно-зонд 1 не появилось"
@@ -206,7 +218,7 @@ echo "OK окно-зонд 1: $WID1 ${WW1}x${WH1}+${WX1}+${WY1}"
 
 # Окно 2: class CueOther, title CueOther Title.
 call launch '{"screen":"agent","command":"xterm","args":["-class","CueOther","-T","CueOther Title","-geometry","40x8+500+100","-e","sleep","60"]}' >"$TMP/probe2.txt"
-WPID2="$(sed -n 's/^launch: pid \([0-9][0-9]*\)$/\1/p' "$TMP/probe2.txt" | head -n1)"
+WPID2="$(launch_pid "$TMP/probe2.txt")" || fail "не удалось запустить xterm-зонд 2: $(cat "$TMP/probe2.txt")"
 [ -n "$WPID2" ] || fail "не удалось запустить xterm-зонд 2: $(cat "$TMP/probe2.txt")"
 EXTRA_PIDS+=("$WPID2")
 LINE="$(wait_window_for_pid "$WPID2" "$TMP/probe2-wins.json")" || fail "окно-зонд 2 не появилось"

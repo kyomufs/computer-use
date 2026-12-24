@@ -28,6 +28,8 @@ PID_A=""
 PID_B=""
 PREV_FOCUS=""
 RESTORED=0
+LAUNCH_UNIT=""
+LAUNCH_PID=""
 
 call() { "$BIN" call "$@"; }
 
@@ -35,6 +37,15 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 stop_units() {
   systemctl --user stop "$UNIT_A.service" "$UNIT_B.service" >/dev/null 2>&1 || true
+}
+
+stop_launch_probe() {
+  if [ -n "$LAUNCH_UNIT" ]; then
+    systemctl --user stop "$LAUNCH_UNIT.service" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$LAUNCH_PID" ]; then
+    kill "$LAUNCH_PID" >/dev/null 2>&1 || true
+  fi
 }
 
 restore_prev_focus() {
@@ -46,6 +57,7 @@ restore_prev_focus() {
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
+  stop_launch_probe
   stop_units
   if [ "$RESTORED" != "1" ]; then
     sleep 0.4
@@ -124,8 +136,8 @@ for key in ("displays", "screenshot", "windows", "focus", "input"):
 a11y = caps.get("a11y")
 assert isinstance(a11y, dict) and a11y.get("available") is True, caps
 assert caps.get("apps") is True, caps
-assert caps.get("launch") is False, caps  # S5 включит launch
-print("OK capabilities user: focus/input/screenshot/windows/displays=true, a11y.available=true, apps=true, launch=false")
+assert caps.get("launch") is True, caps
+print("OK capabilities user: focus/input/screenshot/windows/displays=true, a11y.available=true, apps=true, launch=true")
 PY
 
 call displays '{"screen":"user"}' >"$TMP/displays.json"
@@ -382,6 +394,101 @@ expect_error AMBIGUOUS_WINDOW call focus_window '{"screen":"user","app":"CueUser
 expect_error WINDOW_NOT_FOUND call focus_window '{"screen":"user","title":"No Such Title","confirm":true}'
 expect_error OUT_OF_BOUNDS call click "{\"screen\":\"user\",\"window_id\":\"$WID_A\",\"x\":99999,\"y\":10,\"confirm\":true}"
 
+# --- S5: launch на :0 через пользовательскую сессию (systemd-run --user) ---
+expect_error CONFIRM_REQUIRED "$BIN" call launch '{"screen":"user","command":"xterm","args":["-T","CueLaunchNoConfirm"]}'
+
+LAUNCH_ENV="$TMP/launch-env.txt"
+LAUNCH_ARGS="$(python3 - "$LAUNCH_ENV" <<'PY'
+import json, sys
+print(json.dumps({
+    "screen": "user",
+    "command": "xterm",
+    "args": ["-class", "CueUserL", "-T", "CueUserL Title", "-geometry", "40x8+120+120",
+             "-e", "sh", "-c", f"env > {sys.argv[1]}; sleep 180"],
+    "confirm": True,
+}))
+PY
+)"
+call launch "$LAUNCH_ARGS" >"$TMP/launch.json" || fail "launch user не сработал"
+python3 - "$TMP/launch.json" <<'PY'
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+assert isinstance(d.get("pid"), int) and d["pid"] > 0, d
+unit = d.get("unit") or ""
+assert unit.startswith("computer-use-launch-xterm-"), d
+log = d.get("log") or ""
+assert log and os.path.isfile(log), d
+st = os.stat(log)
+assert st.st_mode & 0o077 == 0, (oct(st.st_mode), log)
+assert not d.get("fallback"), d
+print(f"OK launch user: pid={d['pid']} unit={unit} log={log}")
+PY
+LAUNCH_PID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$TMP/launch.json")"
+LAUNCH_UNIT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("unit",""))' "$TMP/launch.json")"
+LINE="$(wait_window_for_pid "$LAUNCH_PID" "$TMP/launch-wins.json")" || fail "окно launch-зонда не появилось на :0"
+read -r WID_L LX LY LW LH <<<"$LINE"
+echo "OK окно launch: $WID_L ${LW}x${LH}+${LX}+${LY} pid=$LAUNCH_PID"
+
+for _ in $(seq 1 50); do
+  [ -s "$LAUNCH_ENV" ] && break
+  sleep 0.1
+done
+[ -s "$LAUNCH_ENV" ] || fail "launch-зонд не записал окружение в $LAUNCH_ENV"
+python3 - "$LAUNCH_ENV" "$UID_RT" "$BUS" "$SIG" "$WAYLAND_DISPLAY_USER" <<'PY'
+import sys
+path, rt, bus, sig, wayland = sys.argv[1:6]
+env = {}
+for line in open(path, encoding="utf-8", errors="replace"):
+    if "=" in line:
+        k, v = line.rstrip("\n").split("=", 1)
+        env[k] = v
+want = {
+    "XDG_RUNTIME_DIR": rt,
+    "DBUS_SESSION_BUS_ADDRESS": bus,
+    "DISPLAY": ":0",
+    "WAYLAND_DISPLAY": wayland,
+    "HYPRLAND_INSTANCE_SIGNATURE": sig,
+    "XDG_SESSION_TYPE": "wayland",
+    "XDG_CURRENT_DESKTOP": "Hyprland",
+}
+for k, v in want.items():
+    assert env.get(k) == v, (k, env.get(k), v)
+print("OK launch env: DISPLAY=:0, WAYLAND_DISPLAY=" + wayland + ", Hyprland instance, user bus/runtime")
+PY
+
+call windows '{"screen":"user"}' >"$TMP/launch-wins2.json"
+python3 - "$TMP/launch-wins2.json" "$WID_L" "$LAUNCH_PID" <<'PY'
+import json, sys
+wins = json.load(open(sys.argv[1]))
+wid, pid = sys.argv[2], int(sys.argv[3])
+w = next((x for x in wins if x.get("id") == wid), None)
+assert w is not None, f"окно {wid} пропало"
+assert w.get("title") == "CueUserL Title", w
+assert w.get("pid") == pid, (w.get("pid"), pid)
+assert w.get("visible") is True and w.get("on_screen") is True, w
+PY
+
+if [ -n "$LAUNCH_UNIT" ]; then
+  systemctl --user stop "$LAUNCH_UNIT.service" || fail "не удалось остановить $LAUNCH_UNIT"
+fi
+GONE="no"
+for _ in $(seq 1 50); do
+  call windows '{"screen":"user"}' >"$TMP/launch-after.json"
+  GONE="$(python3 - "$TMP/launch-after.json" "$LAUNCH_PID" <<'PY'
+import json, sys
+wins = json.load(open(sys.argv[1]))
+pid = int(sys.argv[2])
+print("no" if any(w.get("pid") == pid for w in wins) else "yes")
+PY
+)"
+  [ "$GONE" = "yes" ] && break
+  sleep 0.1
+done
+[ "$GONE" = "yes" ] || fail "окно launch-зонда не закрылось после остановки unit"
+LAUNCH_UNIT=""
+LAUNCH_PID=""
+echo "OK launch cleanup: окно закрыто, юнит остановлен"
+
 # --- Завершение: закрыть зонды, вернуть фокус и раскладку ---
 stop_units
 for _ in $(seq 1 50); do
@@ -419,4 +526,4 @@ else:
     print("OK cleanup: раскладка окон восстановлена")
 PY
 
-echo "OK: e2e :0 (S4: AT-SPI semantics, S3: фокус, window-relative ввод, метаданные, screenshot) пройден"
+echo "OK: e2e :0 (S5: launch в сессии пользователя, S4: AT-SPI semantics, S3: фокус, window-relative ввод, метаданные, screenshot) пройден"

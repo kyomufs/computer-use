@@ -100,7 +100,9 @@ func (f *fakeBackend) Find(app, role, name, text string) (any, error) { return n
 func (f *fakeBackend) ClickRef(ref string) error                      { return nil }
 func (f *fakeBackend) SetValue(ref, value string) error               { return nil }
 func (f *fakeBackend) Apps() (any, error)                             { return nil, nil }
-func (f *fakeBackend) Launch(name string, args []string) (int, error) { return 0, nil }
+func (f *fakeBackend) Launch(name string, args []string) (screen.LaunchResult, error) {
+	return screen.LaunchResult{PID: 42, Log: "/tmp/test.log"}, nil
+}
 
 func newTestApp(fake *fakeBackend) *App {
 	return &App{User: fake, Agent: fake}

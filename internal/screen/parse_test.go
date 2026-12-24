@@ -162,8 +162,8 @@ func TestUserCapabilities(t *testing.T) {
 	if !cap.A11y.Available || cap.A11y.Reason != "" || !cap.Apps {
 		t.Fatalf("user a11y/apps should be available with a live bus: %+v", cap)
 	}
-	if cap.Launch {
-		t.Fatalf("user launch must stay unsupported until S5: %+v", cap)
+	if !cap.Launch {
+		t.Fatalf("user launch should be available: %+v", cap)
 	}
 
 	broken := okSession()
@@ -173,7 +173,10 @@ func TestUserCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cap.A11y.Available || cap.A11y.Reason == "" || cap.A11y.Hint == "" || cap.Apps || cap.Launch {
+	if cap.A11y.Available || cap.A11y.Reason == "" || cap.A11y.Hint == "" || cap.Apps {
 		t.Fatalf("broken bus must disable a11y/apps with reason/hint: %+v", cap)
+	}
+	if !cap.Launch {
+		t.Fatalf("launch must not depend on AT-SPI bus: %+v", cap)
 	}
 }

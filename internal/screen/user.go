@@ -12,7 +12,7 @@ import (
 )
 
 // User — реальный экран пользователя :0 (Hyprland). Чтение/ввод как в v1, плюс
-// семантика AT-SPI пользовательской сессии и запуск программ (S5).
+// семантика AT-SPI пользовательской сессии и запуск программ (Launch в launch.go).
 // Снимок делает grim (весь bounding box всех мониторов), окна — hyprctl, ввод — uinput.
 type User struct {
 	env []string
@@ -38,6 +38,7 @@ func NewUser() *User {
 		"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtime, "bus"),
 		"DISPLAY="+display,
 		"XDG_SESSION_TYPE=wayland",
+		"XDG_CURRENT_DESKTOP="+envOr("CU_USER_XDG_CURRENT_DESKTOP", "Hyprland"),
 	)
 	u := &User{env: env}
 	u.sem = newUserSemantics(u, runtime, os.Getenv("CU_USER_AT_SPI_ADDRESS"))
@@ -239,7 +240,7 @@ func (u *User) Displays() ([]Display, error) {
 func (u *User) Capabilities() (Capabilities, error) {
 	cap := Capabilities{
 		Screen: "user", Displays: true, Screenshot: true, Windows: true,
-		Focus: true, Input: true, Launch: false,
+		Focus: true, Input: true, Launch: true,
 	}
 	cap.A11y = u.semantics().capability()
 	cap.Apps = cap.A11y.Available
@@ -463,7 +464,3 @@ func (u *User) SetValue(ref, value string) error {
 }
 
 func (u *User) Apps() (any, error) { return u.semantics().apps() }
-
-func (u *User) Launch(name string, args []string) (int, error) {
-	return 0, ErrUnsupported
-}

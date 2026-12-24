@@ -217,13 +217,14 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | S2: `ScreenshotOptions`/`ScreenshotMeta`, `internal/screen/coords.go` (scale/transform/несколько мониторов/отрицательные x), Go-кроп PNG, `window_screenshot` + расширенный `screenshot` с `path`/`coordinate_space`/`source_rect_logical`/`image_px`/`monitor`/`scale`/`transform`/`occluded`; ошибки `INVALID_ARGUMENT`/`REGION_OUT_OF_BOUNDS`/`WINDOW_NOT_FOUND`; всего 19 тулов | `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; `./scripts/e2e-99.sh` exit 0: window 484x316, region 484x316, display+region 200x100, full 1920x1080, PNG-размеры совпали с метаданными; `window_screenshot` на `:0` (окно code 1880x1021, `occluded:true`, `occluded_by:["0x643e43fad760"]`) exit 0 |
 | S3: `WindowSelector` (`window_id`/`title`/`app`) и `focus_window` (+ совместимый `focus`), проверка фокуса через `xdotool getactivewindow`/`wmctrl` на `:99` и `hyprctl activewindow` на `:0`, мьютекс ввода на экран, `window_id` в `click/drag/scroll/type/key` с window-relative координатами и ошибками `OUT_OF_BOUNDS`/`FOCUS_FAILED`/`FOCUS_MISMATCH`; на `:0` `MovePointer` переведён на шаги ≤25 px с обратной связью по `hyprctl cursorpos`, а `withUSLayout` временно переключает клавиатуры Hyprland на US и возвращает исходную раскладку; всего 20 тулов | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `./scripts/e2e-99.sh` exit 0 ×3; `./scripts/e2e-user.sh` exit 0 ×2 |
 | S4: общий `semanticSession` (`internal/screen/semantic.go`) для `:99` и `:0`; `User` semanticEnv через сессионную шину и `org.a11y.Bus.GetAddress`; `Snapshot/Find/ClickRef/SetValue/Apps` на `:0`; структурированные `A11Y_UNAVAILABLE`/`A11Y_TIMEOUT` (JSON `code`/`reason`/`hint`); `capabilities` показывает `a11y.available=true`/`apps=true`/`launch=false`; тесты `semantic_test.go` (парсинг, шина, capability, apps/snapshot/find/ref, пустое дерево, таймаут `run`, `isEmptyTree`) | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0, `go build` ok; `./scripts/e2e-user.sh` exit 0 (capabilities, apps=5, snapshot Throne 174 refs, NoSuchApp→`A11Y_UNAVAILABLE`); `./scripts/e2e-99.sh` exit 0 |
+| S5: `User.Launch` в `internal/screen/launch.go`: `systemd-run --user --collect --unit=computer-use-launch-<...>` с env сессии `:0`, лог `~/.cache/computer-use/launch-user.log` (`600`), fallback `setsid` (`fallback:true`), возврат `pid/unit/log`; `Agent.Launch` возвращает `LaunchResult` (`pid/log`); `launch` в app отдаёт JSON для обоих экранов; `User.Capabilities` — `launch:true`, `confirm:true` на `:0`; тесты `launch_test.go`; `scripts/e2e-user.sh` проверяет CONFIRM_REQUIRED, systemd-run, окно, env сессии, лог и закрытие; `scripts/e2e-99.sh` парсит новый JSON | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0, `go build` ok; `./scripts/e2e-user.sh` exit 0 (S5 launch + S4 + S3); `./scripts/e2e-99.sh` exit 0 (S2/S3) |
 
 ### Doing
-- S4 завершён; переход к S5.
+- S5 завершён; переход к S6.
 
 ### Next
-- S5: `User.Launch` (`systemd-run --user`, fallback `setsid`, env сессии, `pid/unit/log`).
-- S6–S7: lease/batch, документация/плагин, сборка/деплой/проверка.
+- S6: lease/batch (`grant_access`/`revoke_access`, `lease_id`, `batch` ≤50, stop-on-error, per-action audit).
+- S7: синхронизация `dsh-plugin`/README/design, сборка, деплой и проверка после деплоя.
 
 ### Blocked
 - Нет.
@@ -233,7 +234,6 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | file:line | symptom | risk | where |
 | --- | --- | --- | --- |
 | `internal/app/app.go:124-130` | `audit()` пишет все `args` как есть, включая `type.text`/`set_value.value` | секреты/пароли в `audit.jsonl`; отдельная задача на редакцию/хэш | вне scope v2 |
-| `internal/screen/user.go` (`User.Launch`) | `launch` на `:0` пока возвращает `ErrUnsupported`, хотя сессия пользователя доступна | агент не может запускать приложения на `:0` | закрывается S5 |
 
 ## Research
 
@@ -248,6 +248,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | `agent-desktop` CLI принимает app/env и возвращает JSON `{ok, data, error}`; для `:99` уже используется `AT_SPI_BUS_ADDRESS` из `cu99` | `internal/screen/agent.go:62-113` | 2026-12-24 | код репо | high |
 | На `:0` относительный `ydotool mousemove -x/-y`: 20 px ≈1×, 100 px ≈1.2×, 200–300 px ≈1.6–1.8× (ускорение Hyprland); активная русская раскладка даёт `ydotool type abc123` → `фис123`, `hyprctl switchxkblayout all 0` → `abc123`; scrolling-layout может оставлять окно частично вне монитора, `window_screenshot` кропает до пересечения с монитором | локальные пробы 2026-12-25 (`hyprctl cursorpos -j`, `hyprctl -j devices`, `switchxkblayout`, `grim -o`) | 2026-12-25 | Hyprland 0.57.2 | high |
 | `:0` AT-SPI: `capabilities user` → `a11y.available=true, apps=true, launch=false`; `apps user` → 5 приложений (`zen`, `Throne`, `termix`, `.xdg-desktop-portal-gtk-wrapped`, `.AyuGram-wrapped`); `snapshot termix` 4 refs (~0.5 с), `Throne` 174 refs (~0.16 с); `NoSuchApp`/`FlClash` → `APP_NOT_FOUND` → `A11Y_UNAVAILABLE` (~0.2 с); `zen` → `AMBIGUOUS_TARGET`; пустое дерево и TIMEOUT покрыты unit-тестами | локальные пробы 2026-12-25 (`bin/computer-used call ...`) | 2026-12-25 | agent-desktop 2.7, Hyprland 0.57.2 | high |
+| `:0` launch: `systemd-run --user` с env сессии создаёт окно xterm (pid совпадает с `MainPID`), процесс видит `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-1`, `HYPRLAND_INSTANCE_SIGNATURE`, `XDG_RUNTIME_DIR=/run/user/1000`, `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=Hyprland`; лог `~/.cache/computer-use/launch-user.log`; `systemd-run` может дать `MainPID` не сразу — ожидание до 3 с, fallback `setsid` | локальный запуск + `scripts/e2e-user.sh` | 2026-12-25 | systemd, Hyprland 0.57.2 | high |
 
 ## Verify log
 
@@ -273,3 +274,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | 2026-12-25 | S4 CLI: `capabilities user` (a11y/apps true, launch false), `apps user` (5), `snapshot user NoSuchApp` → `A11Y_UNAVAILABLE` 208 мс, `FlClash` → `A11Y_UNAVAILABLE` 198 мс, `termix` 523 мс (4 refs), `Throne` 158 мс (174 refs), `capabilities agent`/`apps agent`/`find user termix` | 0 / 1 (ожидаемые ошибки) |
 | 2026-12-25 | `CU_E2E_NO_BUILD=1 ./scripts/e2e-user.sh` (S4: capabilities, apps, `A11Y_UNAVAILABLE`, snapshot Throne 174 refs, плюс регрессия S3) | 0 |
 | 2026-12-25 | `CU_E2E_NO_BUILD=1 ./scripts/e2e-99.sh` (регрессия после выноса semantic-слоя) | 0 |
+| 2026-12-25 | S5: `gofmt -l .` (пусто), `go test ./...`, `go vet ./...`, `go build -o bin/computer-used ./cmd/computer-used`, `tools` → 20 | 0 |
+| 2026-12-25 | S5 CLI: `launch user` (caps `launch:true`; без confirm → CONFIRM_REQUIRED; с confirm → JSON pid/unit/log), окно `CU_LAUNCH_ENV` в `windows user`, env-маркер содержит все переменные сессии, `systemctl --user stop <unit>` закрывает окно | 0 |
+| 2026-12-25 | S5 e2e: `./scripts/e2e-user.sh` (CONFIRM_REQUIRED, systemd-run launch, ожидание окна, env из процесса, лог, остановка unit, cleanup, плюс S4/S3) | 0 |
+| 2026-12-25 | S5 регрессия: `./scripts/e2e-99.sh` после обновления парсинга JSON-ответа launch | 0 |

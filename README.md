@@ -19,7 +19,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `type` / `key` | `xdotool` | `ydotool` (временно US-раскладка, затем возврат) |
 | `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI `:99`) | `agent-desktop` (AT-SPI пользовательской сессии) |
 | `apps` | `agent-desktop list-apps` | `agent-desktop list-apps` (шина `:0`) |
-| `launch` | запуск с env `:99` | — (пока только `:99`) |
+| `launch` | запуск с env `:99` | `systemd-run --user` в сессии `:0` (fallback `setsid`), `confirm:true` |
 | `wait_for`, `audit_tail` | оба | оба |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
@@ -47,6 +47,16 @@ scrolling-layout Hyprland); `source_rect_logical` показывает точн�
 (например, `snapshot` для `FlClash` без запущенного приложения отвечает
 `A11Y_UNAVAILABLE` за ~0.2 с). После такой ошибки агент переходит на
 `window_screenshot` → vision/modlens → `click` с `window_id`. OCR нет.
+
+На `:0` `launch` запускает программу через `systemd-run --user --collect` с
+окружением пользовательской сессии (`DISPLAY=:0`, `WAYLAND_DISPLAY`,
+`HYPRLAND_INSTANCE_SIGNATURE`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+`XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=Hyprland`), без shell, и
+возвращает JSON `{pid, unit, log}`. Лог пишется в
+`~/.cache/computer-use/launch-user.log` (права `600`). Если `systemd-run`
+недоступен, сервер явно откатывается на `setsid` (`fallback: true`). Запуск на
+`:0` требует `confirm: true`. На `:99` `launch` возвращает `{pid, log}` с логом
+`~/.cache/computer-use/launch.log`.
 
 ## Сборка и запуск
 

@@ -34,7 +34,7 @@ type Backend interface {
 	ClickRef(ref string) error
 	SetValue(ref, value string) error
 	Apps() (any, error)
-	Launch(name string, args []string) (int, error)
+	Launch(name string, args []string) (screen.LaunchResult, error)
 }
 
 // App — рантайм.
@@ -884,7 +884,7 @@ func (a *App) Tools() []Tool {
 		},
 		{
 			Name:        "launch",
-			Description: "Запустить программу на экране agent (:99) с окружением экрана — без этого приложение не попадёт в AT-SPI. Аргументы — массив строк.",
+			Description: "Запустить программу на экране agent (:99) или user (:0) отдельным процессом; возвращает JSON pid/unit/log. На user — systemd-run --user в сессии пользователя (fallback setsid), запись требует confirm:true. Аргументы — массив строк, shell не используется.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":  screenEnum(),
 				"command": map[string]any{"type": "string", "description": "Имя или путь исполняемого файла"},
@@ -893,8 +893,9 @@ func (a *App) Tools() []Tool {
 			}, "required": []string{"screen", "command"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
-				if str(args, "screen") != "agent" {
-					return Result{}, fmt.Errorf("launch: только экран agent: %w", screen.ErrUnsupported)
+				b, err := a.backend(str(args, "screen"))
+				if err != nil {
+					return Result{}, err
 				}
 				var argv []string
 				if raw, ok := args["args"].([]any); ok {
@@ -904,11 +905,12 @@ func (a *App) Tools() []Tool {
 						}
 					}
 				}
-				pid, err := a.Agent.Launch(str(args, "command"), argv)
+				res, err := b.Launch(str(args, "command"), argv)
 				if err != nil {
 					return Result{}, err
 				}
-				return Result{Text: fmt.Sprintf("launch: pid %d", pid)}, nil
+				j, _ := json.MarshalIndent(res, "", "  ")
+				return Result{Text: string(j), Data: res}, nil
 			},
 		},
 		{

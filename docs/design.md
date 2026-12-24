@@ -139,7 +139,8 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
   `agent-core doctor`, перезапустить сервис DSH.
 - Инструменты: `apps` (список приложений на шине доступности) и `launch`
   (запуск программы на `:99` с окружением экрана; без него приложение не
-  регистрируется на `bus_99`, и `snapshot` его не видит).
+  регистрируется на `bus_99`, и `snapshot` его не видит; на `:0` — через
+  `systemd-run --user` в пользовательской сессии с env `:0`, см. README).
 
 - Плагин `dsh-computer-use` (`dsh-plugin/`): в шаблоне профиля — только
   config-override `id: computer-use`; саму запись вставляет бандл
@@ -157,3 +158,4 @@ experimental, а Xwayland-путь не даёт ничего сверх наш�
 | 2026-12-25 | S3 на `:0`: русская раскладка (`abc123` → `фис123`); `withUSLayout` переключает клавиатуры через `hyprctl switchxkblayout` и возвращает исходную | `TestUSLayoutSwitches` ok; `e2e-user` раскладка восстановлена |
 | 2026-12-25 | `./scripts/e2e-user.sh` ×2 (фокус title/app/id, type/key в окно после смены фокуса, click, window_screenshot 323x1021 = пересечение частично видимого окна с монитором, ошибки, cleanup) | exit 0 ×2 |
 | 2026-12-25 | S4 v2: общий слой `semanticSession` (`internal/screen/semantic.go`) для `:99` и `:0`; `User` использует сессионную шину и `org.a11y.Bus.GetAddress`; `Apps/Snapshot/Find/ClickRef/SetValue` на `:0`; ошибки `A11Y_UNAVAILABLE`/`A11Y_TIMEOUT` — компактный JSON с `reason`/`hint` | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `e2e-user` exit 0 (capabilities a11y/apps, apps=5, snapshot Throne 174 refs, NoSuchApp→`A11Y_UNAVAILABLE`); `e2e-99` exit 0 |
+| 2026-12-25 | S5 v2: `User.Launch` (`internal/screen/launch.go`): `systemd-run --user --collect` с env сессии `:0`, лог `launch-user.log`, fallback `setsid`; `Agent.Launch` возвращает `LaunchResult`; `launch` в app для `:0`/`:99` отдаёт структурированный JSON (`pid/unit/log`), на `:0` требует `confirm:true`; `User.Capabilities` показывает `launch:true` | `gofmt -l .` пусто, `go test ./...` exit 0, `go vet ./...` exit 0; `e2e-user` exit 0 (launch env/окно/лог/остановка + S4/S3); `e2e-99` exit 0 (парсинг нового JSON launch) |

@@ -306,19 +306,19 @@ func (a *Agent) Find(app, role, name, text string) (any, error) {
 
 // Launch запускает программу на :99 с окружением экрана (своя dbus и AT-SPI —
 // без них приложение не попадёт в дерево доступности). Вывод — в лог.
-func (a *Agent) Launch(name string, args []string) (int, error) {
+func (a *Agent) Launch(name string, args []string) (LaunchResult, error) {
 	if strings.TrimSpace(name) == "" {
-		return 0, fmt.Errorf("launch: пустая команда")
+		return LaunchResult{}, fmt.Errorf("launch: пустая команда")
 	}
 	logPath := filepath.Join(cacheDir(), "launch.log")
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, fmt.Errorf("launch: %w", err)
+		return LaunchResult{}, fmt.Errorf("launch: %w", err)
 	}
 	defer f.Close()
 	env, err := a.semantics().env()
 	if err != nil {
-		return 0, err
+		return LaunchResult{}, err
 	}
 	cmd := exec.Command(name, args...)
 	cmd.Env = env
@@ -326,13 +326,13 @@ func (a *Agent) Launch(name string, args []string) (int, error) {
 	// Своя сессия: процесс переживает вызов инструмента и не ловит сигналы MCP.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return 0, fmt.Errorf("launch %s: %w", name, err)
+		return LaunchResult{}, fmt.Errorf("launch %s: %w", name, err)
 	}
 	pid := cmd.Process.Pid
 	if err := cmd.Process.Release(); err != nil {
-		return pid, nil
+		return LaunchResult{PID: pid, Log: logPath}, nil
 	}
-	return pid, nil
+	return LaunchResult{PID: pid, Log: logPath}, nil
 }
 
 // Apps — приложения с деревом доступности на :99.
