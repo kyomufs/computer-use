@@ -254,8 +254,14 @@ CLI) не менялся.
   `dsh-plugin/README.md`. Проверка: `bin/computer-used version` →
   `computer-used 0.4.3`; MCP `initialize` → `serverInfo.version=0.4.3`;
   `node --check dsh-plugin/index.js && node --check dsh-plugin/client.js` ok.
-- Деплой v0.4.3 не выполнялся: manifest/профиль `~/.agent` пока указывают
-  на v0.4.2.
+- Деплой v0.4.3 (2026-12-25): коммит `58a316d`, аннотированный tag `v0.4.3`
+  (SSH-подпись) в `origin`; `~/.agent`: manifest `v0.4.3`, шаблон профиля
+  pin `58a316d…::path:dsh-plugin`; `agent-core sync` exit 0 (установлен
+  `/home/kyomufs/.agent/tools/computer-use/v0.4.3/bin/computer-used`,
+  `render` без изменений), `profile sync --force` exit 0
+  (`dsh-computer-use 0.4.3`), `plan`/`profile status`/`status` exit 0,
+  `doctor --only mcp-computer-use` → `25 ok`, `bin/computer-used version`
+  → `computer-used 0.4.3`.
 
 ### Зависшая плашка REC (2026-12-25)
 
@@ -277,5 +283,8 @@ CLI) не менялся.
   `recording.json active:true`, через 3.5 с без вызовов `record` —
   `{"version":1,"active":false}`, в `state.json` статус `completed`,
   ffprobe `duration=2.000000`, `nb_frames=30`, watcher завершился.
-  Деплой не выполнялся: запущенный `~/.agent/bin/computer-used` v0.4.2
-  всё ещё содержит старое поведение.
+  Live на развёрнутом `~/.agent/bin/computer-used` v0.4.3: запись
+  `fps=15 duration_sec=1` → через 2.8 с без вызовов `record`
+  `recording.json` `{"version":1,"active":false}`, state `completed`
+  (`rec-ae6c3b9b`, 3117 B), watcher завершился. Для загрузки новой
+  версии в уже работающем DSH нужен перезапуск `agent-core.service`.
