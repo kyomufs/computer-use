@@ -37,6 +37,11 @@ type fakeBackend struct {
 	typeErr     error
 	keyCalls    []string
 	keyErr      error
+
+	recordOpts     []screen.RecordOptions
+	recordPlanFunc func(screen.RecordOptions) (screen.RecordPlan, error)
+	recordPlan     screen.RecordPlan
+	recordPlanErr  error
 }
 
 type fakeClick struct {
@@ -105,6 +110,13 @@ func (f *fakeBackend) SetValue(ref, value string) error               { return n
 func (f *fakeBackend) Apps() (any, error)                             { return nil, nil }
 func (f *fakeBackend) Launch(name string, args []string) (screen.LaunchResult, error) {
 	return screen.LaunchResult{PID: 42, Log: "/tmp/test.log"}, nil
+}
+func (f *fakeBackend) RecordPlan(opts screen.RecordOptions) (screen.RecordPlan, error) {
+	f.recordOpts = append(f.recordOpts, opts)
+	if f.recordPlanFunc != nil {
+		return f.recordPlanFunc(opts)
+	}
+	return f.recordPlan, f.recordPlanErr
 }
 
 func newTestApp(fake *fakeBackend) *App {
@@ -232,10 +244,10 @@ func TestToolRegistryS2(t *testing.T) {
 	for _, name := range a.ToolNames() {
 		names[name] = true
 	}
-	if len(names) != 24 {
-		t.Fatalf("want 24 tools, got %d", len(names))
+	if len(names) != 25 {
+		t.Fatalf("want 25 tools, got %d", len(names))
 	}
-	for _, want := range []string{"screenshot", "window_screenshot", "ocr", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch"} {
+	for _, want := range []string{"screenshot", "window_screenshot", "ocr", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch", "record"} {
 		if !names[want] {
 			t.Fatalf("missing tool %q", want)
 		}

@@ -33,6 +33,7 @@ Computer-use tools (mcp__computer-use__*) take a required \`screen\` argument: \
 - Always follow the user: if they name :0 or :99, use that screen.
 - Coordinates in \`windows\`/input are logical compositor coordinates. Call \`window_screenshot\` (or \`screenshot\` with \`window_id\`/\`region\`/\`display\`) to get a local PNG \`path\` for vision, plus \`source_rect_logical\`, \`image_px\`, \`monitor\`, \`scale\`, \`transform\`, \`occluded\`/\`occluded_by\` metadata.
 - Reading text: prefer semantic AT-SPI tools (\`snapshot\`, \`find\`) first. When accessibility is missing or insufficient (canvas, image, Flutter, or exact text coordinates), call \`ocr\` (\`screen\`, optional \`window_id\` or \`region\`, \`display\`, \`lang\`, default \`rus+eng\`): it takes a screenshot like \`screenshot\` (read-only) and returns \`text\` plus \`blocks[].lines[].words[]\` with \`bbox_logical\` in global logical screen coordinates. Click the center of \`bbox_logical\` without \`window_id\` (or subtract the window origin for window-relative input).
+- Recording: when the user asks to record a screen or a demo, call \`record\` (\`action\`: \`start\`/\`stop\`/\`status\`). \`start\` needs \`screen\` (\`"agent"\` for :99, \`"user"\` for :0) and writes MP4 (H.264) to the returned \`path\` (or pass \`recording_id\` to \`stop\`); \`duration_sec\` 0 means until \`stop\` (max 600). On :99 the default is 10 fps via xwd+ffmpeg; on :0 it is 30 fps via wf-recorder and needs \`confirm: true\` — confirm only when the user asked to record their desktop. Optional \`fps\`, \`region\` \`{x,y,w,h}\`; \`monitor\` (name) and \`audio\` are user-only and \`monitor\` cannot be combined with \`region\`. While recording on :0 the overlay shows a red \`REC mm:ss\` pill; \`status\` lists active and recent recordings.
 - Pass \`window_id\` to \`click\`/\`drag\`/\`scroll\`/\`type\`/\`key\` to use window-relative coordinates; the server focuses the window and checks focus before input. Use \`focus_window\` with exactly one of \`window_id\`/\`title\`/\`app\`; \`displays\` lists monitors and \`capabilities\` reports what the screen supports.
 - Input on :0 needs \`confirm: true\` in confirm mode; never confirm user-screen actions the user did not ask for. For repeated related actions use \`grant_access\` (window or \`"*"\` session, action list, TTL), pass the returned \`lease_id\` instead of separate confirms, and \`revoke_access\` when done. Use \`batch\` for up to 50 sequential input/focus steps under one confirm or lease; it stops on the first error. \`read\` mode never allows input.`
 
@@ -55,6 +56,10 @@ const COMMANDS = [
   { name: 'hyprctl', label: 'hyprctl', group: 'User desktop (:0)' },
   { name: 'tesseract', label: 'tesseract OCR (the ocr tool, eng+rus)', group: 'OCR', hint: 'add pkgs.tesseract and tesseractLanguages (eng, rus) to the computer-use NixOS module' },
   { name: 'computer-use-overlay', label: 'computer-use-overlay (indicator on :0)', group: 'Overlay', hint: 'add pkgs.computer-use-overlay to the computer-use NixOS module' },
+  { name: 'ffmpeg', label: 'ffmpeg (record on :99)', group: 'Recording', hint: 'add pkgs.ffmpeg to the computer-use NixOS module' },
+  { name: 'xwd', label: 'xwd (screen capture for :99 recording)', group: 'Recording', hint: 'add pkgs.xwd to the computer-use NixOS module' },
+  { name: 'wf-recorder', label: 'wf-recorder (record on :0)', group: 'Recording', hint: 'add pkgs.wf-recorder to the computer-use NixOS module' },
+  { name: 'timeout', label: 'timeout (duration_sec for :0 recording)', group: 'Recording' },
 ]
 
 const EXTRA_BIN_DIRS = [

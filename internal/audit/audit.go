@@ -20,6 +20,9 @@ type Entry struct {
 	Error   string `json:"error,omitempty"`
 	LeaseID string `json:"lease_id,omitempty"`
 	BatchID string `json:"batch_id,omitempty"`
+	// RecordingID/Path — идентификатор и файл видео для инструмента record.
+	RecordingID string `json:"recording_id,omitempty"`
+	Path        string `json:"path,omitempty"`
 }
 
 // Log — append-only JSONL-файл.

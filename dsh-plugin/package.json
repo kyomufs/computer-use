@@ -1,9 +1,9 @@
 {
   "name": "dsh-computer-use",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "DSH: computer-use settings, status and packages check, :99 mirror button, routing prompt and tool toggle",
+  "description": "DSH: computer-use settings, status and packages check, :99 mirror button, routing prompt and tool toggle (including screen recording and REC indicator)",
   "main": "index.js",
   "exports": {
     ".": "./index.js",

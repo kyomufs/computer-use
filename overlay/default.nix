@@ -1,6 +1,6 @@
 with import <nixpkgs> {}; stdenv.mkDerivation rec {
   pname = "computer-use-overlay";
-  version = "0.3.0";
+  version = "0.4.0";
   src = ./.;
 
   nativeBuildInputs = [ pkg-config wayland-scanner ];

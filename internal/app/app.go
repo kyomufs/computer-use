@@ -15,6 +15,7 @@ import (
 	"github.com/kyomufs/computer-use/internal/ocr"
 	"github.com/kyomufs/computer-use/internal/overlay"
 	"github.com/kyomufs/computer-use/internal/policy"
+	"github.com/kyomufs/computer-use/internal/record"
 	"github.com/kyomufs/computer-use/internal/screen"
 )
 
@@ -38,6 +39,7 @@ type Backend interface {
 	SetValue(ref, value string) error
 	Apps() (any, error)
 	Launch(name string, args []string) (screen.LaunchResult, error)
+	RecordPlan(opts screen.RecordOptions) (screen.RecordPlan, error)
 }
 
 // App — рантайм.
@@ -48,6 +50,7 @@ type App struct {
 	Audit   *audit.Log
 	OCR     *ocr.OCR
 	Overlay *overlay.Publisher
+	Record  *record.Manager
 
 	muAgent sync.Mutex
 	muUser  sync.Mutex
@@ -80,6 +83,7 @@ func New() (*App, error) {
 		Audit:   log,
 		OCR:     ocr.New(),
 		Overlay: pub,
+		Record:  record.NewManager(""),
 	}, nil
 }
 
@@ -122,9 +126,13 @@ func (a *App) RunTool(name string, args map[string]any) (res Result, err error) 
 				WindowID: leaseWindowID(name, args),
 				Action:   name,
 			}
-			if perr := a.Pol.Check(screenName, true, confirm, use); perr != nil {
-				a.auditMeta(name, screenName, args, leaseID, "", false, perr)
-				return Result{}, perr
+			// record проверяет политику сам: status — чтение, stop — управление
+			// уже согласованной записью, confirm нужен только для start.
+			if name != "record" {
+				if perr := a.Pol.Check(screenName, true, confirm, use); perr != nil {
+					a.auditMeta(name, screenName, args, leaseID, "", false, perr)
+					return Result{}, perr
+				}
 			}
 		} else if name == "batch" || name == "revoke_access" {
 			leaseID = strings.TrimSpace(str(args, "lease_id"))
@@ -145,7 +153,18 @@ func (a *App) RunTool(name string, args map[string]any) (res Result, err error) 
 				}
 			}
 		}
-		a.auditMeta(name, screenName, args, leaseID, batchID, err == nil, err)
+		recordingID, recPath := "", ""
+		if name == "record" && err == nil {
+			switch d := res.Data.(type) {
+			case record.Recording:
+				recordingID, recPath = d.ID, d.Path
+			case *record.Recording:
+				if d != nil {
+					recordingID, recPath = d.ID, d.Path
+				}
+			}
+		}
+		a.auditMetaRecord(name, screenName, args, leaseID, batchID, recordingID, recPath, err == nil, err)
 		return res, err
 	}
 	return Result{}, fmt.Errorf("неизвестный инструмент %q", name)
@@ -156,7 +175,11 @@ func (a *App) audit(tool, scr string, args map[string]any, ok bool, err error) {
 }
 
 func (a *App) auditMeta(tool, scr string, args map[string]any, leaseID, batchID string, ok bool, err error) {
-	e := audit.Entry{Tool: tool, Screen: scr, OK: ok, LeaseID: leaseID, BatchID: batchID}
+	a.auditMetaRecord(tool, scr, args, leaseID, batchID, "", "", ok, err)
+}
+
+func (a *App) auditMetaRecord(tool, scr string, args map[string]any, leaseID, batchID, recordingID, path string, ok bool, err error) {
+	e := audit.Entry{Tool: tool, Screen: scr, OK: ok, LeaseID: leaseID, BatchID: batchID, RecordingID: recordingID, Path: path}
 	if args != nil {
 		red := make(map[string]any, len(args))
 		for k, v := range args {
@@ -1029,7 +1052,8 @@ func (a *App) baseTools() []Tool {
 
 // Tools возвращает полный реестр инструментов.
 func (a *App) Tools() []Tool {
-	return append(a.baseTools(), a.accessTools()...)
+	tools := append(a.baseTools(), a.accessTools()...)
+	return append(tools, a.recordTools()...)
 }
 
 // ToolNames — имена всех инструментов.

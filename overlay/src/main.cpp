@@ -6,6 +6,7 @@
 //   • плашку «Computer Use — agent is controlling the PC» сверху по центру;
 //   • клик-халло (два расходящихся кольца) в точках действий.
 //   • рамку фокуса по краю активного монитора, пока агент действует на :0.
+//   • постоянную плашку «REC mm:ss · :0» справа сверху, пока идёт запись.
 // Все поверхности — OVERLAY layer с пустым input-region (клики проходят насквозь)
 // и keyboard_interactivity=none. В idle процесс не рисует и спит в poll().
 
@@ -46,16 +47,22 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.3.0";
+constexpr const char* kVersion = "0.4.0";
 constexpr const char* kBannerText = "Computer Use — agent is controlling the PC";
 constexpr const char* kBannerNamespace = "computer-use-overlay";
 constexpr const char* kHaloNamespace = "computer-use-overlay-halo";
 constexpr const char* kFrameNamespace = "computer-use-overlay-frame";
+constexpr const char* kRecNamespace = "computer-use-overlay-rec";
+constexpr const char* kRecSampleText = "REC 10:00 · :99";
 
 constexpr int kHaloSize = 96;
 constexpr int kHaloHalf = kHaloSize / 2;
 constexpr int kBannerPad = 16;   // запас под тень вокруг капсулы
 constexpr int kBannerMarginTop = 2;
+constexpr int kRecPad = 12;       // запас под тень вокруг REC-плашки
+constexpr int kRecPillHeight = 32;
+constexpr int kRecRedrawMs = 250;
+constexpr double kRecPulsePeriodMs = 1600.0;
 constexpr int kFrameThickness = 28;  // ширина полосы рамки/свечения вдоль края монитора
 constexpr int kFrameMs = 16;     // ~60 fps во время анимации
 constexpr double kFadeMs = 180.0;
@@ -101,6 +108,12 @@ std::string defaultStatePath() {
     return "/tmp/computer-use-" + std::to_string(getuid()) + "/overlay.json";
 }
 
+std::string defaultRecordingPath(const std::string& state_path) {
+    if (const char* p = std::getenv("CU_OVERLAY_RECORDING"); p && *p) return p;
+    std::filesystem::path p(state_path);
+    return (p.parent_path() / "recording.json").string();
+}
+
 struct ActionState {
     std::string id;
     std::string kind;
@@ -117,6 +130,14 @@ struct OverlayState {
     int64_t active_until_ms = 0;
     std::string monitor;
     std::vector<ActionState> actions;
+};
+
+struct RecordingIndicator {
+    bool active = false;
+    std::string id;
+    std::string screen;
+    int64_t started_at_ms = 0;
+    std::string path;
 };
 
 // Чтение state-файла. Отсутствующий файл — валидное пустое состояние.
@@ -180,6 +201,38 @@ bool readStateFile(const std::string& path, OverlayState& out) {
     }
 }
 
+// Индикатор записи (recording.json). Нет файла/пустой — неактивен; битый JSON
+// не меняет последнее известное состояние.
+bool readRecordingFile(const std::string& path, RecordingIndicator& out) {
+    out = RecordingIndicator{};
+    std::ifstream f(path);
+    if (!f.good()) return true;
+    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (data.empty()) return true;
+    try {
+        const auto j = nlohmann::json::parse(data);
+        if (!j.is_object()) return false;
+        auto it = j.find("active");
+        out.active = (it != j.end() && it->is_boolean()) ? it->get<bool>() : false;
+        auto getStr = [&](const char* key) -> std::string {
+            auto v = j.find(key);
+            if (v != j.end() && v->is_string()) return v->get<std::string>();
+            return {};
+        };
+        out.id = getStr("id");
+        out.screen = getStr("screen");
+        out.path = getStr("path");
+        auto st = j.find("started_at_ms");
+        if (st != j.end() && st->is_number_integer()) {
+            out.started_at_ms = st->is_number_unsigned() ? static_cast<int64_t>(st->get<uint64_t>())
+                                                         : st->get<int64_t>();
+        }
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 struct PillMetrics {
     double pill_w = 0;
     double pill_h = 38;
@@ -189,14 +242,15 @@ struct PillMetrics {
     double text_h = 0;
 };
 
-PangoLayout* makeTextLayout(cairo_t* cr) {
+PangoLayout* makeTextLayout(cairo_t* cr, const char* text, double px) {
     PangoLayout* layout = pango_cairo_create_layout(cr);
     PangoFontDescription* desc = pango_font_description_new();
     pango_font_description_set_family(desc, "Geist");
     pango_font_description_set_weight(desc, PANGO_WEIGHT_SEMIBOLD);
-    pango_font_description_set_absolute_size(desc, 13.5 * PANGO_SCALE);
+    pango_font_description_set_absolute_size(desc, px * PANGO_SCALE);
     pango_layout_set_font_description(layout, desc);
     pango_font_description_free(desc);
+    pango_layout_set_text(layout, text, -1);
     return layout;
 }
 
@@ -204,8 +258,7 @@ PillMetrics computePillMetrics() {
     PillMetrics pm;
     cairo_surface_t* cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
     cairo_t* cr = cairo_create(cs);
-    PangoLayout* layout = makeTextLayout(cr);
-    pango_layout_set_text(layout, kBannerText, -1);
+    PangoLayout* layout = makeTextLayout(cr, kBannerText, 13.5);
     int tw = 0, th = 0;
     pango_layout_get_pixel_size(layout, &tw, &th);
     g_object_unref(layout);
@@ -220,6 +273,36 @@ PillMetrics computePillMetrics() {
     pm.surf_w = static_cast<int>(pm.pill_w) + 2 * kBannerPad;
     pm.surf_h = static_cast<int>(pm.pill_h) + 2 * kBannerPad;
     return pm;
+}
+
+struct RecPillMetrics {
+    double pill_w = 0;
+    double pill_h = kRecPillHeight;
+    int surf_w = 0;
+    int surf_h = 0;
+    double text_w = 0;
+    double text_h = 0;
+};
+
+RecPillMetrics computeRecPillMetrics() {
+    RecPillMetrics rm;
+    cairo_surface_t* cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+    cairo_t* cr = cairo_create(cs);
+    PangoLayout* layout = makeTextLayout(cr, kRecSampleText, 12.5);
+    int tw = 0, th = 0;
+    pango_layout_get_pixel_size(layout, &tw, &th);
+    g_object_unref(layout);
+    cairo_destroy(cr);
+    cairo_surface_destroy(cs);
+
+    constexpr double padL = 12.0, dot = 7.0, gap = 8.0, padR = 13.0;
+    rm.text_w = tw;
+    rm.text_h = th;
+    rm.pill_h = kRecPillHeight;
+    rm.pill_w = std::ceil(padL + dot + gap + tw + padR);
+    rm.surf_w = static_cast<int>(rm.pill_w) + 2 * kRecPad;
+    rm.surf_h = static_cast<int>(rm.pill_h) + 2 * kRecPad;
+    return rm;
 }
 
 void roundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
@@ -314,6 +397,17 @@ struct BannerSurface {
     ShmBuffer buffer;
 };
 
+struct RecSurface {
+    App* app = nullptr;
+    Output* output = nullptr;
+    wl_surface* surface = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool configured = false;
+    int width = 0;
+    int height = 0;
+    ShmBuffer buffer;
+};
+
 struct HaloSurface {
     App* app = nullptr;
     Output* output = nullptr;
@@ -343,16 +437,25 @@ struct App {
     std::string state_path;
     std::string state_dir;
     std::string state_base;
+    std::string recording_path;
+    std::string recording_dir;
+    std::string recording_base;
     int inotify_fd = -1;
     int inotify_wd = -1;
+    int inotify_wd_rec = -1;
 
     OverlayState state;
+    RecordingIndicator recording;
     std::unordered_set<std::string> seen_actions;
     std::unique_ptr<BannerSurface> banner;
     int64_t closed_banner_until = -1;
+    std::unique_ptr<RecSurface> rec;
+    int64_t rec_retry_after_wall = 0;
+    int64_t rec_last_draw_wall = 0;
     std::unique_ptr<MonitorFrame> frame;
     std::vector<std::unique_ptr<HaloSurface>> halos;
     PillMetrics pill;
+    RecPillMetrics rec_pill;
 
     ~App() { teardown(); }
 
@@ -369,11 +472,16 @@ struct App {
     void drainInotify();
     void loadState();
     void applyState();
+    void loadRecording();
+    void applyRecording();
     void spawnHalo(Output* out, const ActionState& a, int64_t start_steady, int64_t duration_ms);
 
     void createBanner(Output* out, int64_t steady);
     void destroyBanner(bool closed);
     void onBannerClosed(BannerSurface* b);
+    void createRec(Output* out);
+    void destroyRec(bool closed);
+    void onRecClosed(RecSurface* r);
     void createFrame(Output* out, int64_t steady, int64_t active_until);
     void destroyFrame();
     void destroyFrameStrip(FrameStrip& s);
@@ -384,6 +492,7 @@ struct App {
     bool ensureBuffer(ShmBuffer& buf, int w, int h);
     void destroyBuffer(ShmBuffer& buf);
     void drawBanner(BannerSurface& b, int64_t steady, int64_t wall);
+    void drawRec(RecSurface& r, int64_t wall);
     void drawHalo(HaloSurface& h, int64_t elapsed);
     void tick();
     int nextTimeoutMs() const;
@@ -476,6 +585,20 @@ void onBannerClosed(void* data, zwlr_layer_surface_v1*) {
 }
 const zwlr_layer_surface_v1_listener kBannerLayerListener = {onBannerConfigure, onBannerClosed};
 
+void onRecConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial,
+                    uint32_t width, uint32_t height) {
+    auto* r = static_cast<RecSurface*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    if (width > 0) r->width = static_cast<int>(width);
+    if (height > 0) r->height = static_cast<int>(height);
+    r->configured = true;
+}
+void onRecClosed(void* data, zwlr_layer_surface_v1*) {
+    auto* r = static_cast<RecSurface*>(data);
+    if (r->app) r->app->onRecClosed(r);
+}
+const zwlr_layer_surface_v1_listener kRecLayerListener = {onRecConfigure, onRecClosed};
+
 void onHaloConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial,
                      uint32_t width, uint32_t height) {
     auto* h = static_cast<HaloSurface*>(data);
@@ -550,6 +673,7 @@ void App::registryRemove(uint32_t name) {
         destroyHalosForOutput(o);
         if (frame && frame->output == o) destroyFrame();
         if (banner && banner->output == o) destroyBanner(false);
+        if (rec && rec->output == o) destroyRec(false);
         if (o->xdg) { zxdg_output_v1_destroy(o->xdg); o->xdg = nullptr; }
         if (o->wl) { wl_output_destroy(o->wl); o->wl = nullptr; }
         outputs.erase(it);
@@ -620,11 +744,22 @@ bool App::setupInotify(std::string& err) {
     const std::filesystem::path p(state_path);
     state_dir = p.parent_path().empty() ? "." : p.parent_path().string();
     state_base = p.filename().string();
+    recording_path = defaultRecordingPath(state_path);
+    const std::filesystem::path rp(recording_path);
+    recording_dir = rp.parent_path().empty() ? "." : rp.parent_path().string();
+    recording_base = rp.filename().string();
     std::error_code ec;
     std::filesystem::create_directories(state_dir, ec);
     if (ec) {
         err = "не удалось создать каталог состояния " + state_dir + ": " + ec.message();
         return false;
+    }
+    if (recording_dir != state_dir) {
+        std::filesystem::create_directories(recording_dir, ec);
+        if (ec) {
+            err = "не удалось создать каталог состояния " + recording_dir + ": " + ec.message();
+            return false;
+        }
     }
     inotify_fd = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
     if (inotify_fd < 0) {
@@ -639,11 +774,29 @@ bool App::setupInotify(std::string& err) {
         err = "inotify_add_watch(" + state_dir + "): " + std::string(std::strerror(errno));
         return false;
     }
+    inotify_wd_rec = inotify_wd;
+    if (recording_dir != state_dir) {
+        inotify_wd_rec = ::inotify_add_watch(
+            inotify_fd, recording_dir.c_str(),
+            IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE |
+                IN_MOVE_SELF | IN_DELETE_SELF | IN_Q_OVERFLOW);
+        if (inotify_wd_rec < 0) {
+            err = "inotify_add_watch(" + recording_dir + "): " + std::string(std::strerror(errno));
+            return false;
+        }
+    }
     return true;
 }
 
 void App::drainInotify() {
     alignas(inotify_event) char buf[8192];
+    const bool same_dir = recording_dir == state_dir;
+    auto add_watch = [&](const std::string& dir) {
+        return ::inotify_add_watch(
+            inotify_fd, dir.c_str(),
+            IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE |
+                IN_MOVE_SELF | IN_DELETE_SELF | IN_Q_OVERFLOW);
+    };
     for (;;) {
         ssize_t len = ::read(inotify_fd, buf, sizeof(buf));
         if (len < 0) {
@@ -653,18 +806,27 @@ void App::drainInotify() {
         if (len == 0) break;
         for (char* ptr = buf; ptr < buf + len;) {
             auto* ev = reinterpret_cast<inotify_event*>(ptr);
-            bool relevant = false;
+            bool state_changed = false;
+            bool recording_changed = false;
             if (ev->len > 0) {
                 const std::string nm(ev->name, ::strnlen(ev->name, ev->len));
-                if (nm == state_base) relevant = true;
+                if (nm == state_base) state_changed = true;
+                if (nm == recording_base) recording_changed = true;
             }
-            if (ev->mask & (IN_Q_OVERFLOW | IN_MOVE_SELF | IN_DELETE_SELF)) relevant = true;
-            if (relevant) loadState();
+            if (ev->mask & (IN_Q_OVERFLOW | IN_MOVE_SELF | IN_DELETE_SELF)) {
+                state_changed = true;
+                recording_changed = true;
+            }
+            if (state_changed) loadState();
+            if (recording_changed) loadRecording();
             if (ev->mask & IN_IGNORED) {
-                inotify_wd = ::inotify_add_watch(
-                    inotify_fd, state_dir.c_str(),
-                    IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE |
-                        IN_MOVE_SELF | IN_DELETE_SELF | IN_Q_OVERFLOW);
+                if (ev->wd == inotify_wd) {
+                    inotify_wd = add_watch(state_dir);
+                    if (same_dir) inotify_wd_rec = inotify_wd;
+                }
+                if (!same_dir && ev->wd == inotify_wd_rec) {
+                    inotify_wd_rec = add_watch(recording_dir);
+                }
             }
             ptr += sizeof(inotify_event) + ev->len;
         }
@@ -814,6 +976,52 @@ void App::destroyBanner(bool closed) {
 
 void App::onBannerClosed(BannerSurface* b) {
     if (banner && banner.get() == b) destroyBanner(true);
+}
+
+void App::createRec(Output* out) {
+    if (!compositor || !layer_shell || !out || !out->wl) return;
+    auto r = std::make_unique<RecSurface>();
+    r->app = this;
+    r->output = out;
+    r->width = rec_pill.surf_w;
+    r->height = rec_pill.surf_h;
+    r->surface = wl_compositor_create_surface(compositor);
+    if (!r->surface) return;
+    if (wl_region* empty = wl_compositor_create_region(compositor)) {
+        wl_surface_set_input_region(r->surface, empty);
+        wl_region_destroy(empty);
+    }
+    r->layer = zwlr_layer_shell_v1_get_layer_surface(
+        layer_shell, r->surface, out->wl, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, kRecNamespace);
+    if (!r->layer) {
+        wl_surface_destroy(r->surface);
+        return;
+    }
+    zwlr_layer_surface_v1_set_size(r->layer, static_cast<uint32_t>(rec_pill.surf_w),
+                                   static_cast<uint32_t>(rec_pill.surf_h));
+    zwlr_layer_surface_v1_set_anchor(
+        r->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_exclusive_zone(r->layer, 0);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        r->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_set_margin(r->layer, kBannerMarginTop, 12, 0, 0);
+    zwlr_layer_surface_v1_add_listener(r->layer, &kRecLayerListener, r.get());
+    wl_surface_commit(r->surface);
+    rec = std::move(r);
+}
+
+void App::destroyRec(bool closed) {
+    if (!rec) return;
+    RecSurface* r = rec.get();
+    if (closed) rec_retry_after_wall = wallNowMs() + 1000;
+    if (r->layer) { zwlr_layer_surface_v1_destroy(r->layer); r->layer = nullptr; }
+    if (r->surface) { wl_surface_destroy(r->surface); r->surface = nullptr; }
+    destroyBuffer(r->buffer);
+    rec.reset();
+}
+
+void App::onRecClosed(RecSurface* r) {
+    if (rec && rec.get() == r) destroyRec(true);
 }
 
 void App::destroyFrameStrip(FrameStrip& s) {
@@ -980,6 +1188,17 @@ void App::applyState() {
     }
 }
 
+void App::loadRecording() {
+    RecordingIndicator nr;
+    if (!readRecordingFile(recording_path, nr)) return;
+    recording = std::move(nr);
+    applyRecording();
+}
+
+void App::applyRecording() {
+    if (!recording.active && rec) destroyRec(false);
+}
+
 void App::drawBanner(BannerSurface& b, int64_t steady, int64_t wall) {
     if (!b.configured || !b.surface) return;
     const int w = b.width > 0 ? b.width : pill.surf_w;
@@ -1066,8 +1285,7 @@ void App::drawBanner(BannerSurface& b, int64_t steady, int64_t wall) {
     cairo_fill(cr);
 
     // Текст.
-    PangoLayout* layout = makeTextLayout(cr);
-    pango_layout_set_text(layout, kBannerText, -1);
+    PangoLayout* layout = makeTextLayout(cr, kBannerText, 13.5);
     const double text_x = pill_x + 16.0 + 8.0 + 10.0;
     const double text_y = pill_y + (pill_h - pill.text_h) / 2.0;
     cairo_set_source_rgba(cr, 0.953, 0.965, 0.985, 0.96 * alpha);
@@ -1083,6 +1301,98 @@ void App::drawBanner(BannerSurface& b, int64_t steady, int64_t wall) {
     wl_surface_attach(b.surface, b.buffer.buffer, 0, 0);
     wl_surface_damage(b.surface, 0, 0, w, h);
     wl_surface_commit(b.surface);
+}
+
+void App::drawRec(RecSurface& r, int64_t wall) {
+    if (!r.configured || !r.surface) return;
+    const int w = r.width > 0 ? r.width : rec_pill.surf_w;
+    const int h = r.height > 0 ? r.height : rec_pill.surf_h;
+    if (w <= 0 || h <= 0) return;
+    if (r.buffer.busy) return;
+    if (!ensureBuffer(r.buffer, w, h)) return;
+
+    long long started = recording.started_at_ms > 0 ? recording.started_at_ms : wall;
+    long long elapsed = std::max<long long>(0, static_cast<long long>(wall) - started) / 1000;
+    int mins = static_cast<int>(std::min<long long>(99, elapsed / 60));
+    int secs = static_cast<int>(elapsed % 60);
+    char text[64];
+    if (recording.screen == "agent") {
+        std::snprintf(text, sizeof(text), "REC %02d:%02d · :99", mins, secs);
+    } else if (recording.screen == "user") {
+        std::snprintf(text, sizeof(text), "REC %02d:%02d · :0", mins, secs);
+    } else {
+        std::snprintf(text, sizeof(text), "REC %02d:%02d", mins, secs);
+    }
+
+    auto* cs = cairo_image_surface_create_for_data(
+        static_cast<unsigned char*>(r.buffer.data), CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    cairo_t* cr = cairo_create(cs);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+
+    const double pill_w = rec_pill.pill_w;
+    const double pill_h = rec_pill.pill_h;
+    const double pill_x = std::round((w - pill_w) / 2.0);
+    const double pill_y = std::round((h - pill_h) / 2.0);
+    const double radius = pill_h / 2.0;
+
+    for (int i = 6; i >= 1; --i) {
+        const double grow = static_cast<double>(i);
+        roundedRect(cr, pill_x - grow, pill_y - grow + 2.0, pill_w + 2 * grow,
+                    pill_h + 2 * grow, radius + grow);
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.045);
+        cairo_fill(cr);
+    }
+
+    roundedRect(cr, pill_x, pill_y, pill_w, pill_h, radius);
+    cairo_pattern_t* grad = cairo_pattern_create_linear(0, pill_y, 0, pill_y + pill_h);
+    cairo_pattern_add_color_stop_rgba(grad, 0.0, 0.145, 0.102, 0.122, 0.95);
+    cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.078, 0.055, 0.071, 0.95);
+    cairo_set_source(cr, grad);
+    cairo_fill(cr);
+    cairo_pattern_destroy(grad);
+
+    roundedRect(cr, pill_x + 0.5, pill_y + 0.5, pill_w - 1.0, pill_h - 1.0, radius - 0.5);
+    cairo_set_source_rgba(cr, 0.953, 0.545, 0.659, 0.42);
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+
+    const double pulse = 0.5 + 0.5 * std::sin(2.0 * M_PI * (static_cast<double>(wall) / kRecPulsePeriodMs));
+    const double dot_x = pill_x + 12.0 + 3.5;
+    const double dot_y = pill_y + pill_h / 2.0;
+    const double dot_r = 3.0 * (0.86 + 0.14 * pulse);
+    const double glow_r = 10.0;
+    cairo_pattern_t* glow = cairo_pattern_create_radial(dot_x, dot_y, 0, dot_x, dot_y, glow_r);
+    cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.953, 0.545, 0.659, 0.38 + 0.28 * pulse);
+    cairo_pattern_add_color_stop_rgba(glow, 0.45, 0.953, 0.545, 0.659, 0.12 + 0.12 * pulse);
+    cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.953, 0.545, 0.659, 0.0);
+    cairo_set_source(cr, glow);
+    cairo_arc(cr, dot_x, dot_y, glow_r, 0, 2.0 * M_PI);
+    cairo_fill(cr);
+    cairo_pattern_destroy(glow);
+    cairo_set_source_rgba(cr, 0.953, 0.545, 0.659, 1.0);
+    cairo_arc(cr, dot_x, dot_y, dot_r, 0, 2.0 * M_PI);
+    cairo_fill(cr);
+
+    PangoLayout* layout = makeTextLayout(cr, text, 12.5);
+    const double text_x = pill_x + 12.0 + 7.0 + 8.0;
+    const double text_y = pill_y + (pill_h - rec_pill.text_h) / 2.0;
+    cairo_set_source_rgba(cr, 0.953, 0.965, 0.985, 0.96);
+    cairo_move_to(cr, text_x, text_y);
+    pango_cairo_show_layout(cr, layout);
+    g_object_unref(layout);
+
+    cairo_destroy(cr);
+    cairo_surface_flush(cs);
+    cairo_surface_destroy(cs);
+
+    r.buffer.busy = true;
+    wl_surface_attach(r.surface, r.buffer.buffer, 0, 0);
+    wl_surface_damage(r.surface, 0, 0, w, h);
+    wl_surface_commit(r.surface);
 }
 
 void App::drawHalo(HaloSurface& h, int64_t elapsed) {
@@ -1237,6 +1547,23 @@ void App::tick() {
     }
     if (frame) drawFrame(*frame, steady, wall);
 
+    if (!recording.active) {
+        if (rec) destroyRec(false);
+    } else {
+        Output* want = chooseBannerOutput();
+        if (rec && (!want || rec->output != want)) {
+            destroyRec(false);
+            if (want) createRec(want);
+        } else if (!rec && want && wall >= rec_retry_after_wall) {
+            createRec(want);
+        }
+        if (rec && rec->configured &&
+            (rec_last_draw_wall == 0 || wall - rec_last_draw_wall >= kRecRedrawMs)) {
+            drawRec(*rec, wall);
+            rec_last_draw_wall = wall;
+        }
+    }
+
     for (size_t i = 0; i < halos.size();) {
         HaloSurface* h = halos[i].get();
         const int64_t elapsed = steady - h->start_steady;
@@ -1250,6 +1577,7 @@ void App::tick() {
 }
 
 int App::nextTimeoutMs() const {
+    if (recording.active || rec) return kRecRedrawMs;
     if (banner || frame || !halos.empty()) return kFrameMs;
     return -1;
 }
@@ -1258,6 +1586,7 @@ void App::teardown() {
     while (!halos.empty()) destroyHalo(halos.back().get());
     destroyFrame();
     destroyBanner(false);
+    destroyRec(false);
 
     if (xdg_manager) { zxdg_output_manager_v1_destroy(xdg_manager); xdg_manager = nullptr; }
     if (layer_shell) { zwlr_layer_shell_v1_destroy(layer_shell); layer_shell = nullptr; }
@@ -1290,7 +1619,9 @@ void printUsage(FILE* f) {
                  "  WAYLAND_DISPLAY     Wayland-сокет пользовательской сессии (:0)\n"
                  "  XDG_RUNTIME_DIR     runtime-каталог сессии\n"
                  "  CU_OVERLAY_STATE    путь state-файла (по умолчанию\n"
-                 "                      /run/user/<uid>/computer-use/overlay.json)\n",
+                 "                      /run/user/<uid>/computer-use/overlay.json)\n"
+                 "  CU_OVERLAY_RECORDING путь индикатора записи (по умолчанию\n"
+                 "                      recording.json рядом со state-файлом)\n",
                  kVersion);
 }
 
@@ -1323,6 +1654,7 @@ int main(int argc, char** argv) {
 
     App app;
     app.pill = computePillMetrics();
+    app.rec_pill = computeRecPillMetrics();
 
     std::string err;
     if (!app.connectWayland(err)) {
@@ -1335,6 +1667,7 @@ int main(int argc, char** argv) {
     }
 
     app.loadState();
+    app.loadRecording();
 
     int exit_code = 0;
     while (g_running) {

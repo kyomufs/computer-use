@@ -7,7 +7,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 ## Что умеет
 
-24 инструмента (`computer-used tools`):
+25 инструментов (`computer-used tools`):
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
@@ -24,6 +24,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error | то же |
 | `wait_for`, `audit_tail` | оба | оба |
 | `ocr` | Tesseract на свежем снимке; `bbox_logical` в логических координатах | то же (`window_id`, `region`, `display`, `lang`) |
+| `record` | MP4 H.264: `xwd` → `ffmpeg`, по умолчанию 10 fps | `wf-recorder` (по умолчанию 30 fps, `confirm:true`), `monitor`/`region`/`audio`, REC-плашка |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
 `image_px`, `monitor`, `scale`, `transform`, `occluded`, `occluded_by`). Для
@@ -39,6 +40,21 @@ MCP-сервер для агента: собственный экран `:99` (X
 картинок и сложной вёрстки. На `:0` `window_screenshot` возвращает только
 видимую часть окна, если оно частично за пределами монитора (например,
 scrolling-layout Hyprland); `source_rect_logical` показывает точное пересечение.
+
+Запись видео — инструмент `record` (`action`: `start`/`stop`/`status`):
+`start` требует `screen` (`agent`/`user`), пишет MP4 H.264 в
+`~/.local/state/computer-use/recordings/` (`0600`) и возвращает
+`recording_id`/`path`; `duration_sec` (0 — до `stop`, максимум 600) и
+`fps` опциональны. На `:99` используется `xwd` + `ffmpeg` (`xwd_pipe`,
+10 fps по умолчанию), на `:0` — `wf-recorder` (30 fps, `confirm:true` в
+режиме `confirm`; опционально `monitor` — имя выхода Hyprland, `region`
+в логических координатах выбранного монитора, `audio`). `monitor` и `region`
+взаимоисключающие. `stop` принимает `recording_id` или `screen` (SIGINT,
+затем SIGKILL группе), `status` отдаёт активные и последние завершённые
+записи. Ошибки отсутствия бинарей — `RECORD_UNAVAILABLE`, повторный
+`start` на тот же экран — `RECORDING_ACTIVE`. Аудит `record` дополняется
+полями `recording_id`/`path`. Во время записи на `:0` overlay показывает
+красную плашку `● REC mm:ss` (см. ниже).
 
 С `window_id` у `click`/`drag`/`scroll`/`type`/`key` координаты `x,y` (а у `drag`
 `x1,y1,x2,y2`) относительны окну: сервер сам фокусирует окно и проверяет фокус
@@ -166,8 +182,13 @@ Cairo/Pango, без Quickshell/Qt/GTK) рисует его поверх всех
   `exclusive_zone=-1`, пустой `input-region`) — клики проходят насквозь.
 - **Idle**: без активных событий и при истёкшем TTL демон спит в `poll` (0 CPU);
   нет Wayland-сессии — понятная ошибка и exit 1.
+- **REC**: пока идёт запись (`recording.json` рядом с `overlay.json`, пишет
+  Go-менеджер записи), в правом верхнем углу активного монитора рисуется
+  тёмная капсула с пульсирующей красной точкой и текстом `REC mm:ss`; она
+  обновляется раз в 250 мс, не перехватывает ввод и исчезает при `stop`.
 
 Переменные демона: `CU_OVERLAY_STATE` (путь JSON, должен совпадать с сервером),
+`CU_OVERLAY_RECORDING` (путь `recording.json`, по умолчанию рядом с state),
 `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` — окружение пользовательской сессии `:0`.
 `CU_OVERLAY_DISABLE=1` отключает запись событий на стороне Go (используется в
 тестах). Сборка:
@@ -178,7 +199,7 @@ NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
 ```
 
 Бинарь `overlay/result/bin/computer-use-overlay` (сборка `cd overlay && nix-build`,
-пакет `overlay/default.nix`, версия 0.3.0) линкуется `agent-core` в
+пакет `overlay/default.nix`, версия 0.4.0) линкуется `agent-core` в
 `~/.agent/bin/computer-use-overlay` через запись `kind: link` в
 `~/.agent/manifest/tools.yaml`; демон запускается user-юнитом
 `computer-use-overlay.service` из `nixos-config`.
@@ -192,8 +213,9 @@ NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
   `pluginManager.setPluginEnabled`, инструменты `mcp__computer-use__*`
   скрываются из набора агента, кнопка в композере исчезает), статус
   `agent-screen.service`, `ydotoold.service`, `computer-use-overlay.service`,
-  сокета `:99`, зеркала `127.0.0.1:5999` и сессии `:0`, проверка 18 команд с
-  путями (включая `tesseract` и `computer-use-overlay`), кнопка
+  сокета `:99`, зеркала `127.0.0.1:5999` и сессии `:0`, проверка 22 команд с
+  путями (включая `tesseract`, `computer-use-overlay`, `ffmpeg`, `xwd`,
+  `wf-recorder`), кнопка
   **Open agent screen window**.
 - **Кнопка «Agent screen»** в композере рядом с выбором модели:
   `POST /computer-use/view` открывает `vncviewer` на `:0` (интерактивное окно:
@@ -202,9 +224,11 @@ NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
   `:0` — только для Wayland-native задач или по явной просьбе пользователя»,
   а также про логические координаты и `window_id`-relative ввод,
   `window_screenshot` → vision, `ocr` (AT-SPI сначала, Tesseract для канвасов и
-  точных `bbox_logical`) и `grant_access`/`revoke_access`/`batch` (lease, TTL,
+  точных `bbox_logical`), запись `record` (MP4, `confirm:true` на `:0`,
+  REC-плашка) и `grant_access`/`revoke_access`/`batch` (lease, TTL,
   `read`-deny).
-- **ToolMap**: строка `Computer-use (desktop)` с `mcp__computer-use__*`.
+- **ToolMap**: строки `Computer-use (desktop)` с `mcp__computer-use__*` и
+  `Screen recording (MP4)` с `mcp__computer-use__record`.
 - Маршруты (только owner): `GET /computer-use/status`,
   `POST /computer-use/view`.
 
@@ -245,6 +269,7 @@ go vet ./... && go test ./... && test -z "$(gofmt -l .)"   # unit + проток
 ./scripts/e2e-99.sh                    # живой :99 (S2/S3: метаданные, фокус, ввод)
 ./scripts/e2e-user.sh                  # живой :0 (окна, ввод, lease, launch, overlay state)
 ./scripts/e2e-ocr.sh                   # OCR на :99 и :0 + проверки bbox (нужен tesseract)
+./scripts/e2e-record.sh                # запись :99 и :0, ffprobe H.264, duration, REC overlay
 nix-build ./overlay --no-out-link      # сборка C++ оверлея
 ./scripts/spike-99.sh                  # ручной :99 без nix-модуля
 ```
