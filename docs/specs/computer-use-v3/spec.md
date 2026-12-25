@@ -62,7 +62,7 @@ Go-пакет `internal/overlay` в state-файл с TTL.
   layer-surface в `OVERLAY` с пустым input-region и `keyboard_interactivity=none`;
   читает state через inotify; плашка — компактная поверхность сверху по центру
   (тёмная капсула, рамка, тень, акцентная пульсирующая точка, Pango-текст
-  «Computer Use — агент управляет ПК», fade/slide 180 мс); халло — отдельные
+  «Computer Use — agent is controlling the PC», fade/slide 180 мс); халло — отдельные
   маленькие поверхности в точках действий (2 расходящихся кольца, ~500 мс) на
   нужном `wl_output` (через `xdg-output` name/logical size); в idle процесс не
   рисует и спит на poll Wayland/inotify; при недоступном Wayland завершается с

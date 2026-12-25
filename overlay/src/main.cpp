@@ -3,7 +3,7 @@
 // C++20 + Cairo/Pango + Wayland (zwlr_layer_shell_v1, wl_shm, xdg-output).
 // Читает JSON-состояние из CU_OVERLAY_STATE (или /run/user/<uid>/computer-use/
 // overlay.json) через inotify и рисует:
-//   • плашку «Computer Use — агент управляет ПК» сверху по центру;
+//   • плашку «Computer Use — agent is controlling the PC» сверху по центру;
 //   • клик-халло (два расходящихся кольца) в точках действий.
 // Все поверхности — OVERLAY layer с пустым input-region (клики проходят насквозь)
 // и keyboard_interactivity=none. В idle процесс не рисует и спит в poll().
@@ -45,7 +45,7 @@
 namespace {
 
 constexpr const char* kVersion = "0.3.0";
-constexpr const char* kBannerText = "Computer Use — агент управляет ПК";
+constexpr const char* kBannerText = "Computer Use — agent is controlling the PC";
 constexpr const char* kBannerNamespace = "computer-use-overlay";
 constexpr const char* kHaloNamespace = "computer-use-overlay-halo";
 
