@@ -22,6 +22,7 @@ SIG="$(ls "$UID_RT/hypr" 2>/dev/null | head -n1 || true)"
 WAYLAND_DISPLAY_USER="wayland-1"
 
 TMP="$(mktemp -d)"
+export CU_OVERLAY_STATE="$TMP/overlay.json"
 UNIT_A="cu-e2e-user-a-$$"
 UNIT_B="cu-e2e-user-b-$$"
 PID_A=""
@@ -386,6 +387,58 @@ WANT_Y=$((WY_A + 30))
 [ $((PX - WANT_X)) -ge -1 ] && [ $((PX - WANT_X)) -le 1 ] && [ $((PY - WANT_Y)) -ge -1 ] && [ $((PY - WANT_Y)) -le 1 ] \
   || fail "click window-relative на :0: курсор ($PX,$PY), ожидалось ($WANT_X,$WANT_Y) ±1"
 echo "OK click window-relative → ($PX,$PY), цель ($WANT_X,$WANT_Y)"
+
+# --- v3 overlay: state-файл плашки/халло (без живого демона, свой CU_OVERLAY_STATE) ---
+python3 - "$TMP/overlay.json" "$TMP/displays.json" "$WANT_X" "$WANT_Y" <<'PYOV'
+import json, sys, time
+state = json.load(open(sys.argv[1]))
+displays = json.load(open(sys.argv[2]))
+gx, gy = int(sys.argv[3]), int(sys.argv[4])
+now = int(time.time() * 1000)
+assert state["version"] == 1, state
+assert state["seq"] >= 1, state
+assert now + 2000 <= state["active_until_ms"] <= now + 4000, state
+d = next(x for x in displays if x["rect"]["x"] <= gx < x["rect"]["x"] + x["rect"]["w"] and x["rect"]["y"] <= gy < x["rect"]["y"] + x["rect"]["h"])
+assert state["monitor"] == d["name"], (state["monitor"], d["name"])
+acts = state["actions"]
+assert len(acts) == 1, acts
+a = acts[0]
+assert a["kind"] == "click" and a["monitor"] == d["name"], a
+assert (a["x"], a["y"]) == (gx - d["rect"]["x"], gy - d["rect"]["y"]), (a, gx, gy, d["rect"])
+assert a["duration_ms"] == 500 and abs(a["at_ms"] - now) <= 2500, a
+print(f"OK overlay click: {a['monitor']} ({a['x']},{a['y']}), duration={a['duration_ms']}ms")
+PYOV
+
+call scroll "{\"screen\":\"user\",\"window_id\":\"$WID_A\",\"x\":20,\"y\":30,\"dy\":1,\"confirm\":true}" >/dev/null
+python3 - "$TMP/overlay.json" "$TMP/displays.json" "$WANT_X" "$WANT_Y" <<'PYOV'
+import json, sys, time
+state = json.load(open(sys.argv[1]))
+displays = json.load(open(sys.argv[2]))
+gx, gy = int(sys.argv[3]), int(sys.argv[4])
+now = int(time.time() * 1000)
+assert state["active_until_ms"] >= now + 2000, state
+d = next(x for x in displays if x["rect"]["x"] <= gx < x["rect"]["x"] + x["rect"]["w"] and x["rect"]["y"] <= gy < x["rect"]["y"] + x["rect"]["h"])
+a = state["actions"][-1]
+assert a["kind"] == "scroll" and a["monitor"] == d["name"], a
+assert (a["x"], a["y"]) == (gx - d["rect"]["x"], gy - d["rect"]["y"]), (a, gx, gy, d["rect"])
+print(f"OK overlay scroll: {a['monitor']} ({a['x']},{a['y']})")
+PYOV
+
+# read-вызов на :0 продлевает только плашку (новый state без actions).
+call windows '{"screen":"user"}' >"$TMP/wins-overlay-read.json"
+python3 - "$TMP/overlay.json" <<'PYOV'
+import json, sys, time
+state = json.load(open(sys.argv[1]))
+now = int(time.time() * 1000)
+assert state["version"] == 1 and state["seq"] >= 1, state
+assert state["active_until_ms"] >= now + 2000, state
+assert state["actions"] == [], state
+print("OK overlay read activity: плашка активна, actions пуст")
+PYOV
+cp "$TMP/overlay.json" "$TMP/overlay-before-agent.json"
+call windows '{"screen":"agent"}' >/dev/null
+cmp -s "$TMP/overlay-before-agent.json" "$TMP/overlay.json" || fail "вызов на :99 изменил overlay state :0"
+echo "OK overlay: screen agent не трогает state :0"
 
 # --- Ошибки политики/селекторов/границ на :0 ---
 expect_error CONFIRM_REQUIRED call focus_window '{"screen":"user","title":"cueusera title"}'

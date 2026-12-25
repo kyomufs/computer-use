@@ -14,6 +14,9 @@ type fakeBackend struct {
 	shotResult screen.ScreenshotResult
 	shotErr    error
 
+	displays    []screen.Display
+	displaysErr error
+
 	wins    []screen.Window
 	winsErr error
 
@@ -49,7 +52,7 @@ func (f *fakeBackend) Screenshot(opts screen.ScreenshotOptions) (screen.Screensh
 	f.shotOpts = opts
 	return f.shotResult, f.shotErr
 }
-func (f *fakeBackend) Displays() ([]screen.Display, error) { return nil, nil }
+func (f *fakeBackend) Displays() ([]screen.Display, error) { return f.displays, f.displaysErr }
 func (f *fakeBackend) Capabilities() (screen.Capabilities, error) {
 	return screen.Capabilities{}, nil
 }
@@ -229,10 +232,10 @@ func TestToolRegistryS2(t *testing.T) {
 	for _, name := range a.ToolNames() {
 		names[name] = true
 	}
-	if len(names) != 23 {
-		t.Fatalf("want 23 tools, got %d", len(names))
+	if len(names) != 24 {
+		t.Fatalf("want 24 tools, got %d", len(names))
 	}
-	for _, want := range []string{"screenshot", "window_screenshot", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch"} {
+	for _, want := range []string{"screenshot", "window_screenshot", "ocr", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch"} {
 		if !names[want] {
 			t.Fatalf("missing tool %q", want)
 		}

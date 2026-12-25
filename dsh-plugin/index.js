@@ -31,7 +31,8 @@ Computer-use tools (mcp__computer-use__*) take a required \`screen\` argument: \
 - Work on \`screen: "agent"\` (:99) by default: launch apps, browse, take screenshots, inspect and drive UI there.
 - Use \`screen: "user"\` (:0) only when the task concerns something that exists only on the real desktop (a Wayland/Hyprland app, the user's live session state) or when the user explicitly asks you to work on :0.
 - Always follow the user: if they name :0 or :99, use that screen.
-- Coordinates in \`windows\`/input are logical compositor coordinates. Call \`window_screenshot\` (or \`screenshot\` with \`window_id\`/\`region\`/\`display\`) to get a local PNG \`path\` for vision, plus \`source_rect_logical\`, \`image_px\`, \`monitor\`, \`scale\`, \`transform\`, \`occluded\`/\`occluded_by\` metadata; OCR is not available.
+- Coordinates in \`windows\`/input are logical compositor coordinates. Call \`window_screenshot\` (or \`screenshot\` with \`window_id\`/\`region\`/\`display\`) to get a local PNG \`path\` for vision, plus \`source_rect_logical\`, \`image_px\`, \`monitor\`, \`scale\`, \`transform\`, \`occluded\`/\`occluded_by\` metadata.
+- Reading text: prefer semantic AT-SPI tools (\`snapshot\`, \`find\`) first. When accessibility is missing or insufficient (canvas, image, Flutter, or exact text coordinates), call \`ocr\` (\`screen\`, optional \`window_id\` or \`region\`, \`display\`, \`lang\`, default \`rus+eng\`): it takes a screenshot like \`screenshot\` (read-only) and returns \`text\` plus \`blocks[].lines[].words[]\` with \`bbox_logical\` in global logical screen coordinates. Click the center of \`bbox_logical\` without \`window_id\` (or subtract the window origin for window-relative input).
 - Pass \`window_id\` to \`click\`/\`drag\`/\`scroll\`/\`type\`/\`key\` to use window-relative coordinates; the server focuses the window and checks focus before input. Use \`focus_window\` with exactly one of \`window_id\`/\`title\`/\`app\`; \`displays\` lists monitors and \`capabilities\` reports what the screen supports.
 - Input on :0 needs \`confirm: true\` in confirm mode; never confirm user-screen actions the user did not ask for. For repeated related actions use \`grant_access\` (window or \`"*"\` session, action list, TTL), pass the returned \`lease_id\` instead of separate confirms, and \`revoke_access\` when done. Use \`batch\` for up to 50 sequential input/focus steps under one confirm or lease; it stops on the first error. \`read\` mode never allows input.`
 
@@ -52,6 +53,8 @@ const COMMANDS = [
   { name: 'ydotoold', label: 'ydotoold', group: 'User desktop (:0)' },
   { name: 'grim', label: 'grim', group: 'User desktop (:0)' },
   { name: 'hyprctl', label: 'hyprctl', group: 'User desktop (:0)' },
+  { name: 'tesseract', label: 'tesseract OCR (the ocr tool, eng+rus)', group: 'OCR', hint: 'add pkgs.tesseract and tesseractLanguages (eng, rus) to the computer-use NixOS module' },
+  { name: 'computer-use-overlay', label: 'computer-use-overlay (indicator on :0)', group: 'Overlay', hint: 'add pkgs.computer-use-overlay to the computer-use NixOS module' },
 ]
 
 const EXTRA_BIN_DIRS = [
@@ -206,9 +209,10 @@ async function openViewer() {
 async function collectStatus(config) {
   const systemctl = findCommand('systemctl')
   const env = userEnv()
-  const [agentScreen, ydotoold, mirror] = await Promise.all([
+  const [agentScreen, ydotoold, overlay, mirror] = await Promise.all([
     systemctl === null ? null : run(systemctl, ['--user', 'is-active', 'agent-screen'], { env }),
     systemctl === null ? null : run(systemctl, ['--user', 'is-active', 'ydotoold'], { env }),
+    systemctl === null ? null : run(systemctl, ['--user', 'is-active', 'computer-use-overlay'], { env }),
     checkTcp(MIRROR_PORT),
   ])
   const serviceCheck = (id, label, result) => {
@@ -225,6 +229,7 @@ async function collectStatus(config) {
   const checks = [
     serviceCheck('agent-screen', 'Agent screen service (agent-screen.service)', agentScreen),
     serviceCheck('ydotoold', 'Input daemon (ydotoold.service)', ydotoold),
+    serviceCheck('overlay', 'Overlay on :0 (computer-use-overlay.service)', overlay),
     {
       id: 'display-99',
       label: 'Virtual display :99',

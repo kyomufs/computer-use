@@ -2,6 +2,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/kyomufs/computer-use/internal/audit"
+	"github.com/kyomufs/computer-use/internal/ocr"
+	"github.com/kyomufs/computer-use/internal/overlay"
 	"github.com/kyomufs/computer-use/internal/policy"
 	"github.com/kyomufs/computer-use/internal/screen"
 )
@@ -39,10 +42,12 @@ type Backend interface {
 
 // App — рантайм.
 type App struct {
-	User  Backend
-	Agent Backend
-	Pol   policy.Policy
-	Audit *audit.Log
+	User    Backend
+	Agent   Backend
+	Pol     policy.Policy
+	Audit   *audit.Log
+	OCR     *ocr.OCR
+	Overlay *overlay.Publisher
 
 	muAgent sync.Mutex
 	muUser  sync.Mutex
@@ -64,11 +69,17 @@ func New() (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
+	var pub *overlay.Publisher
+	if !overlay.Disabled() {
+		pub = overlay.NewPublisher("")
+	}
 	return &App{
-		User:  screen.NewUser(),
-		Agent: screen.NewAgent(),
-		Pol:   policy.FromEnv(),
-		Audit: log,
+		User:    screen.NewUser(),
+		Agent:   screen.NewAgent(),
+		Pol:     policy.FromEnv(),
+		Audit:   log,
+		OCR:     ocr.New(),
+		Overlay: pub,
 	}, nil
 }
 
@@ -117,6 +128,9 @@ func (a *App) RunTool(name string, args map[string]any) (res Result, err error) 
 			}
 		} else if name == "batch" || name == "revoke_access" {
 			leaseID = strings.TrimSpace(str(args, "lease_id"))
+		}
+		if screenName == "user" {
+			a.overlayActivity(screenName)
 		}
 		res, err = t.Run(a, args)
 		if name == "batch" {
@@ -497,6 +511,51 @@ func (a *App) baseTools() []Tool {
 			},
 		},
 		{
+			Name:        "ocr",
+			Description: "Распознать текст на снимке экрана через Tesseract (read-only, локально). Снимает экран как screenshot (взаимоисключающие window_id / region{x,y,w,h}, опционально display) и возвращает JSON: text, blocks[].lines[].words[] с text, confidence и bbox_logical (глобальные логические координаты), source_rect_logical, image_px, path PNG. lang — языки Tesseract, по умолчанию rus+eng. Ошибки: OCR_UNAVAILABLE (нет tesseract), OCR_FAILED, INVALID_ARGUMENT. Сначала пробуй AT-SPI snapshot/find; OCR — для канвасов, Flutter, картинок и точных координат текста.",
+			Schema: map[string]any{"type": "object", "properties": map[string]any{
+				"screen":    screenEnum(),
+				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
+				"region": map[string]any{"type": "object", "properties": map[string]any{
+					"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
+					"w": map[string]any{"type": "integer"}, "h": map[string]any{"type": "integer"},
+				}, "required": []string{"x", "y", "w", "h"}, "description": "Логический прямоугольник на экране"},
+				"display": map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
+				"lang":    map[string]any{"type": "string", "description": "Языки Tesseract через +, по умолчанию rus+eng"},
+			}, "required": []string{"screen"}},
+			Run: func(a *App, args map[string]any) (Result, error) {
+				b, err := a.backend(str(args, "screen"))
+				if err != nil {
+					return Result{}, err
+				}
+				opts, err := screenshotOptions(args)
+				if err != nil {
+					return Result{}, err
+				}
+				lang := strings.TrimSpace(str(args, "lang"))
+				if lang == "" {
+					lang = ocr.DefaultLang
+				}
+				if err := ocr.ValidateLang(lang); err != nil {
+					return Result{}, err
+				}
+				shot, err := b.Screenshot(opts)
+				if err != nil {
+					return Result{}, err
+				}
+				engine := a.OCR
+				if engine == nil {
+					engine = ocr.New()
+				}
+				res, err := engine.Recognize(context.Background(), shot.Meta, lang)
+				if err != nil {
+					return Result{}, err
+				}
+				j, _ := json.MarshalIndent(res, "", "  ")
+				return Result{Text: string(j), Data: res}, nil
+			},
+		},
+		{
 			Name:        "displays",
 			Description: "Мониторы экрана: id, name, логические координаты rect/x/y/width/height, физические physical_width/physical_height, scale, transform, focused. Для :0 — Hyprland monitors, для :99 — Xvfb (xdpyinfo).",
 			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
@@ -600,6 +659,7 @@ func (a *App) baseTools() []Tool {
 				if err := b.Click(gx, gy, btn); err != nil {
 					return Result{}, err
 				}
+				a.overlayHalo(scr, "click", gx, gy)
 				return Result{Text: "click: ok"}, nil
 			},
 		},
@@ -648,6 +708,8 @@ func (a *App) baseTools() []Tool {
 				if err := b.Drag(gx1, gy1, gx2, gy2); err != nil {
 					return Result{}, err
 				}
+				a.overlayHalo(scr, "drag", gx1, gy1)
+				a.overlayHalo(scr, "drag", gx2, gy2)
 				return Result{Text: "drag: ok"}, nil
 			},
 		},
@@ -687,12 +749,13 @@ func (a *App) baseTools() []Tool {
 				if err != nil {
 					return Result{}, err
 				}
+				gx, gy, hasPoint := 0, 0, false
 				if win != nil {
 					tx, ty := win.W/2, win.H/2
 					if hasXY {
 						tx, ty = x, y
 					}
-					gx, gy, err := screen.GlobalPoint(win, tx, ty)
+					gx, gy, err = screen.GlobalPoint(win, tx, ty)
 					if err != nil {
 						return Result{}, err
 					}
@@ -702,13 +765,19 @@ func (a *App) baseTools() []Tool {
 					if err := b.MovePointer(gx, gy); err != nil {
 						return Result{}, err
 					}
+					hasPoint = true
 				} else if hasXY {
+					gx, gy = x, y
 					if err := b.MovePointer(x, y); err != nil {
 						return Result{}, err
 					}
+					hasPoint = true
 				}
 				if err := b.Scroll(dx, dy); err != nil {
 					return Result{}, err
+				}
+				if hasPoint {
+					a.overlayHalo(scr, "scroll", gx, gy)
 				}
 				return Result{Text: "scroll: ok"}, nil
 			},

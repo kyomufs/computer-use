@@ -7,7 +7,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 ## Что умеет
 
-23 инструмента (`computer-used tools`):
+24 инструмента (`computer-used tools`):
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
@@ -23,12 +23,21 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `grant_access` / `revoke_access` | lease на окно или `"*"`-сессию (`screen`, `window_id`, `actions`, `ttl_sec`) | то же (требует `confirm:true`, TTL 1–900 с) |
 | `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error | то же |
 | `wait_for`, `audit_tail` | оба | оба |
+| `ocr` | Tesseract на свежем снимке; `bbox_logical` в логических координатах | то же (`window_id`, `region`, `display`, `lang`) |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
-`image_px`, `monitor`, `scale`, `transform`, `occluded`, `occluded_by`). OCR нет:
-изображение читает vision-модель (`modlens_readimage`), а координаты для клика
-берутся в логической системе `windows`. На `:0` `window_screenshot` возвращает
-только видимую часть окна, если оно частично за пределами монитора (например,
+`image_px`, `monitor`, `scale`, `transform`, `occluded`, `occluded_by`). Для
+чтения текста сначала пробуй семантику через AT-SPI (`snapshot`, `find`), а если
+её нет или нужны точные координаты текста на канвасе/картинке — вызывай `ocr`
+(Tesseract, `lang` по умолчанию `rus+eng`): он делает свежий снимок как
+`screenshot` (read-only; `window_id` или `region`, опционально `display`) и
+возвращает `text`, `blocks[].lines[].words[]` с `confidence` и `bbox_logical`
+в глобальных логических координатах, а также `path` PNG и метаданные снимка.
+Ошибки: `OCR_UNAVAILABLE` (нет `tesseract`), `OCR_FAILED`, `INVALID_ARGUMENT`.
+Клик по тексту — центр `bbox_logical` (без `window_id`; для window-relative
+ввода вычти начало окна). Vision (`modlens_readimage`) по-прежнему нужен для
+картинок и сложной вёрстки. На `:0` `window_screenshot` возвращает только
+видимую часть окна, если оно частично за пределами монитора (например,
 scrolling-layout Hyprland); `source_rect_logical` показывает точное пересечение.
 
 С `window_id` у `click`/`drag`/`scroll`/`type`/`key` координаты `x,y` (а у `drag`
@@ -58,7 +67,8 @@ lease, останавливается на первой ошибке (`BATCH_STO
 компактная JSON-ошибка `A11Y_UNAVAILABLE` или `A11Y_TIMEOUT` с `reason`/`hint`
 (например, `snapshot` для `FlClash` без запущенного приложения отвечает
 `A11Y_UNAVAILABLE` за ~0.2 с). После такой ошибки агент переходит на
-`window_screenshot` → vision/modlens → `click` с `window_id`. OCR нет.
+`window_screenshot` → vision/modlens → `click` с `window_id`, либо `ocr` →
+`click` по центру `bbox_logical`.
 
 На `:0` `launch` запускает программу через `systemd-run --user --collect` с
 окружением пользовательской сессии (`DISPLAY=:0`, `WAYLAND_DISPLAY`,
@@ -90,15 +100,21 @@ go build -o bin/computer-used ./cmd/computer-used
 | `CU_USER_MODE` | `read` \| `confirm` \| `full` (по умолчанию `confirm`) |
 | `CU_AGENT_MODE` | то же для `:99` (по умолчанию `full`) |
 | `CU_AUDIT_PATH` | путь журнала |
+| `CU_OVERLAY_STATE` | путь state-файла индикатора, по умолчанию `/run/user/1000/computer-use/overlay.json` |
+| `CU_OVERLAY_DISABLE` | `1` — не публиковать события индикатора (например, в тестах) |
 | `CU_DISABLE` | `1` — выключить всё |
 
 ## Зависимости
 
-Системные пакеты и юниты ставит `nixos-config` (`apps.agent.computerUse`):
-Xvfb, openbox, at-spi2-core, xdotool, wmctrl, imagemagick, ydotool, xterm,
-tigervnc (`vncviewer` для интерактивного зеркала); юнит `agent-screen` поднимает
-`:99`, x11vnc (`127.0.0.1:5999`, localhost, без пароля, ввод разрешён) и
-AT-SPI, `ydotoold` — приёмник ввода для `:0`.
+Системные пакеты и юниты ставит `nixos-config`
+(`modules/apps/ai/computer-use.nix`, опция `apps.ai.computer-use`): Xvfb, openbox,
+at-spi2-core, xdotool, wmctrl, imagemagick, ydotool, xterm, tigervnc
+(`vncviewer` для интерактивного зеркала) и tesseract с языками `eng` и `rus`
+(`tesseract.override { enableLanguages = [ "eng" "rus" ]; }`, для `ocr`); юнит
+`agent-screen` поднимает `:99`, x11vnc (`127.0.0.1:5999`, localhost, без пароля)
+и AT-SPI, `ydotoold` — приёмник ввода для `:0`, пользовательский
+`computer-use-overlay.service` запускает `~/.agent/bin/computer-use-overlay`
+и рисует индикатор активности на `:0`.
 MCP-движок `agent-desktop` ставит `agent-core` (`~/.agent/bin/agent-desktop`).
 
 Приложения на `:99` запускай через `launch` (или с окружением экрана: `DISPLAY=:99`,
@@ -115,11 +131,52 @@ MCP-движок `agent-desktop` ставит `agent-core` (`~/.agent/bin/agent-
 одновременно с агентом: не кликай и не печатай в нём, пока агент работает на
 этом же экране, и не открывай порт наружу.
 
-Активация (выполнено на хосте): `sudo nixos-rebuild switch --flake ~/.config/nixos-config#asusfx506hc`,
-user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH подхватил новую
-сборку `computer-used` и `preference: light`, перезапусти `agent-core.service`.
+Активация: `sudo nixos-rebuild switch --flake ~/.config/nixos-config#asusfx506hc`;
+user-юниты `agent-screen`, `ydotoold` и `computer-use-overlay` запускаются при
+`switch`/логине (для ручного запуска
+`systemctl --user restart agent-screen ydotoold computer-use-overlay`). Чтобы DSH
+подхватил новую сборку `computer-used` и плагина, перезапусти
+`agent-core.service`.
 Первый `launch` сразу после старта `agent-screen` может не успеть
 зарегистрироваться — повтори через 2–3 с.
+
+## Индикатор на `:0` (overlay)
+
+Нативный индикатор активности агента для Hyprland/Wayland: при любом разрешённом
+вызове с `screen: "user"` (read или write) Go-сервер (`internal/overlay`) пишет
+событие в `overlay.json` (атомарно, через `rename`), а C++-демон
+`computer-use-overlay` (`overlay/`, C++20 + Wayland layer-shell + `wl_shm` +
+Cairo/Pango, без Quickshell/Qt/GTK) рисует его поверх всех окон на нужном
+мониторе. Плашка живёт 3000 мс после последнего события, халло — 500 мс;
+`screen: "agent"` (`:99`) индикатор не трогает.
+
+- **Плашка** сверху по центру активного монитора: тёмная капсула с пульсирующей
+  синей точкой и текстом «Computer Use — агент управляет ПК», появляется с
+  fade/slide и исчезает через TTL. На мониторах с верхним баром (Noctalia)
+  `exclusive_zone=0` кладёт её сразу под бар; поверх всех окон (`overlay`-слой).
+- **Халло** вокруг точки действия на мониторе: `click` — синее (#8AB4F8),
+  `drag` — сиреневое (#C9C7FF, на обеих точках начала и конца), `scroll` —
+  бирюзовое (#94E2D5). Два расходящихся кольца + вспышка, `exclusive_zone=-1`,
+  чтобы координаты совпадали с логическими координатами действия; `input-region`
+  пустой — оверлей не перехватывает ввод.
+- **Idle**: без активных событий и при истёкшем TTL демон спит в `poll` (0 CPU);
+  нет Wayland-сессии — понятная ошибка и exit 1.
+
+Переменные демона: `CU_OVERLAY_STATE` (путь JSON, должен совпадать с сервером),
+`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` — окружение пользовательской сессии `:0`.
+`CU_OVERLAY_DISABLE=1` отключает запись событий на стороне Go (используется в
+тестах). Сборка:
+
+```sh
+make -C overlay                       # нужен wayland-scanner, pkg-config, g++, cairo, pango
+NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
+```
+
+Бинарь `overlay/result/bin/computer-use-overlay` (сборка `cd overlay && nix-build`,
+пакет `overlay/default.nix`, версия 0.3.0) линкуется `agent-core` в
+`~/.agent/bin/computer-use-overlay` через запись `kind: link` в
+`~/.agent/manifest/tools.yaml`; демон запускается user-юнитом
+`computer-use-overlay.service` из `nixos-config`.
 
 ## Плагин для DSH (`dsh-plugin/`)
 
@@ -129,8 +186,9 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
   выключении запись `mcp-computer-use` выключается через
   `pluginManager.setPluginEnabled`, инструменты `mcp__computer-use__*`
   скрываются из набора агента, кнопка в композере исчезает), статус
-  `agent-screen.service`, `ydotoold.service`, сокета `:99`, зеркала
-  `127.0.0.1:5999` и сессии `:0`, проверка 16 команд с путями, кнопка
+  `agent-screen.service`, `ydotoold.service`, `computer-use-overlay.service`,
+  сокета `:99`, зеркала `127.0.0.1:5999` и сессии `:0`, проверка 18 команд с
+  путями (включая `tesseract` и `computer-use-overlay`), кнопка
   **Open agent screen window**.
 - **Кнопка «Agent screen»** в композере рядом с выбором модели:
   `POST /computer-use/view` открывает `vncviewer` на `:0` (интерактивное окно:
@@ -138,8 +196,9 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
 - **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
   `:0` — только для Wayland-native задач или по явной просьбе пользователя»,
   а также про логические координаты и `window_id`-relative ввод,
-  `window_screenshot` → vision вместо OCR и `grant_access`/`revoke_access`/`batch`
-  (lease, TTL, `read`-deny).
+  `window_screenshot` → vision, `ocr` (AT-SPI сначала, Tesseract для канвасов и
+  точных `bbox_logical`) и `grant_access`/`revoke_access`/`batch` (lease, TTL,
+  `read`-deny).
 - **ToolMap**: строка `Computer-use (desktop)` с `mcp__computer-use__*`.
 - Маршруты (только owner): `GET /computer-use/status`,
   `POST /computer-use/view`.
@@ -155,8 +214,9 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
    Строку с `id: computer-use` в `insert` шаблона добавлять **нельзя**:
    запись вставляет сам бандл, а двойное объявление ломает запись настроек
    (`Configuration for "computer-use" is overridden by a home patch...`).
-3. `agent-core profile sync`, `agent-core render`; сверить
-   `agent-core plan` и `agent-core profile status` (exit 0).
+3. `agent-core sync`, `agent-core profile sync --force`, `agent-core render`;
+   сверить `agent-core plan`, `agent-core profile status` (exit 0) и
+   `agent-core doctor` (инструменты MCP доступны).
 
 Особенности реализации:
 
@@ -176,7 +236,11 @@ user-юниты `agent-screen` и `ydotoold` запущены. Чтобы DSH п
 ## Проверки
 
 ```sh
-go vet ./... && go test ./...          # unit + протокол MCP
+go vet ./... && go test ./... && test -z "$(gofmt -l .)"   # unit + протокол MCP
+./scripts/e2e-99.sh                    # живой :99 (S2/S3: метаданные, фокус, ввод)
+./scripts/e2e-user.sh                  # живой :0 (окна, ввод, lease, launch, overlay state)
+./scripts/e2e-ocr.sh                   # OCR на :99 и :0 + проверки bbox (нужен tesseract)
+nix-build ./overlay --no-out-link      # сборка C++ оверлея
 ./scripts/spike-99.sh                  # ручной :99 без nix-модуля
 ```
 

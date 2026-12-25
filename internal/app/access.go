@@ -254,6 +254,9 @@ func (a *App) batchTool(args map[string]any) (Result, error) {
 				batchID: batchID, step: num, total: len(steps), executed: len(results), tool: step.tool, err: perr,
 			}
 		}
+		if scr == "user" {
+			a.overlayActivity(scr)
+		}
 		def, _ := a.findBaseTool(step.tool)
 		res, rerr := def.Run(a, step.args)
 		a.auditMeta(step.tool, scr, step.args, leaseID, batchID, rerr == nil, rerr)
