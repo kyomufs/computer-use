@@ -157,8 +157,10 @@ scope_paths: internal/record/**, internal/screen/**, internal/app/**, internal/o
 `windows` путал `:0`-подобные window-id и не отделял скрытые рабочие столы;
 `ocr` с `window_id` брал кроп root-скриншота, а на Openbox `wmctrl -lG` даёт
 `y=104` вместо реального `Y=82` (текст окна оказывался выше кропа); полный JSON
-`ocr` с `blocks[]/words[]` раздувался до десятков килобайт; агент без vision
-шёл в `read_image`/`modlens` вместо `ocr`.
+`ocr` с `blocks[]/words[]` раздувался до десятков килобайт; для текста агент
+шёл в тяжёлую цепочку `read_image`/`modlens` вместо `ocr`, а вызов ModLens
+завис (это отдельная проблема доступности/таймаута движка, не отсутствие
+зрения у ModLens).
 
 - AC-6 (`internal/screen`): `Window.OnActiveWorkspace` (`json:"on_active_workspace"`);
   `parseActiveDesktop` (`wmctrl -d`), `parseXdotoolGeometry`; `Agent.Windows`
@@ -175,11 +177,13 @@ scope_paths: internal/record/**, internal/screen/**, internal/app/**, internal/o
   (`compact` по умолчанию, `full` — старые `blocks[].lines[].words[]`), валидирует
   его до снимка и возвращает compact по умолчанию. `ParseTSV` копирует
   `Occluded/OccludedBy/Warnings`.
-- AC-8 (плагин `0.4.1`): `ROUTING_TEXT` — `windows` с workspace-полями;
-  текстовой модели — полноэкранный `ocr {screen}` без `window_id` (compact
+- AC-8 (плагин `0.4.2`): `ROUTING_TEXT` — `windows` с workspace-полями;
+  для текста — полноэкранный `ocr {screen}` без `window_id` (compact
   `text`+`lines[]` с `bbox_logical`), `window_id` только для активного окна;
-  `read_image`/`modlens` для PNG только если модель реально видит картинки;
-  при отсутствии vision — `ocr`, не `modlens_read_image`.
+  `modlens_read_image` работает и для текстовой модели (ModLens использует
+  собственный vision-движок), `read_image` — для нативно мультимодальных
+  моделей; при зависании/недоступности ModLens — откат на `ocr`, без
+  бесконечных повторов.
 
 Verify log v0.4.1:
 
@@ -203,3 +207,12 @@ Verify log v0.4.1:
   status` exit 0, `agent-core doctor`: `mcp-computer-use 25 ok`; повторный
   `CU_E2E_BIN=~/.agent/bin/computer-used CU_E2E_NO_BUILD=1 ./scripts/e2e-ocr.sh`
   exit 0; для нового ROUTING_TEXT в DSH нужен перезапуск `agent-core.service`.
+
+### Исправление формулировки v0.4.2 (2026-12-25)
+
+В v0.4.1 ошибочно запретили `modlens_read_image` для текстовых моделей.
+На самом деле ModLens — это плагин, дающий зрение текстовым моделям через
+собственную vision-модель; его зависание в тесте — не повод запрещать
+инструмент. В промпте `0.4.2`: `modlens_read_image` разрешён и для текстовых
+моделей, `ocr` рекомендован для текста и `bbox_logical`, при зависании/ошибке
+ModLens — откат на `ocr`.

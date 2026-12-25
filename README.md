@@ -43,8 +43,10 @@ MCP-сервер для агента: собственный экран `:99` (X
 не попадает на скриншоты, а его `window_id` даёт `WINDOW_NOT_VISIBLE`.
 Ошибки: `OCR_UNAVAILABLE` (нет `tesseract`), `OCR_FAILED`, `INVALID_ARGUMENT`.
 Клик по тексту — центр `bbox_logical` (без `window_id`; для window-relative
-ввода вычти начало окна). Vision (`modlens_readimage`) по-прежнему нужен для
-картинок и сложной вёрстки. На `:0` `window_screenshot` возвращает только
+ввода вычти начало окна). Для картинок и сложной вёрстки используй
+`modlens_read_image` (ModLens даёт зрение даже текстовой модели) или
+`read_image` для нативно мультимодальных моделей; `ocr` — для текста и его
+координат. На `:0` `window_screenshot` возвращает только
 видимую часть окна, если оно частично за пределами монитора (например,
 scrolling-layout Hyprland); `source_rect_logical` показывает точное пересечение.
 
@@ -230,9 +232,10 @@ NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
 - **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
   `:0` — только для Wayland-native задач или по явной просьбе пользователя»,
   а также про логические координаты и `window_id`-relative ввод,
-  `window_screenshot` → vision только для vision-моделей, `ocr` (AT-SPI сначала,
-  полноэкранный compact `ocr` для текстовых моделей, `detail:"full"` при
-  необходимости, Tesseract для канвасов и точных `bbox_logical`), запись
+  `window_screenshot` → `modlens_read_image` (работает и с текстовой моделью,
+  свой vision-движок) или `read_image` для нативно мультимодальных моделей;
+  `ocr` (AT-SPI сначала, полноэкранный compact `ocr`, `detail:"full"` при
+  необходимости, Tesseract для текста и точных `bbox_logical`), запись
   `record` (MP4, `confirm:true` на `:0`,
   REC-плашка) и `grant_access`/`revoke_access`/`batch` (lease, TTL,
   `read`-deny).

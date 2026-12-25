@@ -5,10 +5,11 @@
 
 - Host: `systemPrompt.section` с правилом про `:99`/`:0`, логические координаты,
   `workspace`/`on_active_workspace` у `windows` и `window_id`-relative ввод,
-  `window_screenshot`/vision только для vision-моделей, `ocr` (сначала AT-SPI
-  `snapshot`/`find`; полноэкранный compact `ocr` без `window_id` для текстовых
-  моделей; `detail:"full"` для вложенных blocks/words; `window_id` — активное
-  окно), `record` (MP4 H.264: `:99` xwd+ffmpeg, `:0` wf-recorder с `confirm:true`,
+  `window_screenshot`/vision (`modlens_read_image` работает и с текстовой
+  моделью — свой vision-движок; `read_image` — для нативно мультимодальных),
+  `ocr` (сначала AT-SPI `snapshot`/`find`; полноэкранный compact `ocr` без
+  `window_id`; `detail:"full"` для вложенных blocks/words; `window_id` —
+  активное окно), `record` (MP4 H.264: `:99` xwd+ffmpeg, `:0` wf-recorder с `confirm:true`,
   статус/путь, REC-плашка на `:0`), а
   также `grant_access`/`revoke_access`/`batch` (lease, TTL, `read`-deny);
   `tools.guard`, скрывающий `mcp__computer-use__*` при `enabled: false`;
@@ -23,8 +24,9 @@
   проверка пакетов/команд, открытие зеркала) и кнопка **Agent screen** в
   `conversation.input.right` рядом с выбором модели. Данные — конфиг-форма
   (`form.set('enabled', next)`), статус — `GET /computer-use/status`.
-- Версия `0.4.1`: контракт с 25 инструментами (`ocr`, `record`), компактный
-  OCR, workspace-фильтр окон и исправленный промпт для текстовых моделей.
+- Версия `0.4.2`: контракт с 25 инструментами (`ocr`, `record`), компактный
+  OCR, workspace-фильтр окон и исправленный промпт (ModLens даёт зрение
+  текстовым моделям; `ocr` — для текста и координат).
 - Установка и нюансы (двойное объявление записи, `hmr.executing.exit`,
   `tigervnc`) описаны в корневом `README.md`, раздел «Плагин для DSH».
 
