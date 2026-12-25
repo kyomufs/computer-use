@@ -221,3 +221,61 @@ ModLens — откат на `ocr`.
   `c8b682cc...`); `agent-core sync` + `profile sync --force` exit 0 (установлен
   `dsh-computer-use 0.4.2`), `plan`/`profile status` exit 0, `doctor`:
   `mcp-computer-use 25 ok`; бинарь `~/.agent/tools/computer-use/v0.4.2/bin/computer-used`.
+
+### Исправления v0.4.3 (2026-12-25)
+
+По договорённости с пользователем сделаны P1–P3, P4 (lease в одноразовом
+CLI) не менялся.
+
+- P1, темп записи `:99`: в `internal/screen/record.go` цикл `xwd` спал
+  фиксированные `1/fps - 0.065` секунды и успевал захватить намного больше
+  кадров за секунду, чем `fps` в `-framerate`; видео при `fps=15` шло в
+  замедлении в несколько раз. Теперь цикл `Agent.RecordPlan` сверяется с
+  абсолютными метками `date +%s%N` (`start + n*PERIOD_NS`) и спит только
+  остаток до следующего кадра; `PERIOD_NS = 1e9/fps`, `DATE` ищется как
+  `date`/`CU_DATE`.
+  - Проверка: `go test ./...` exit 0; живая запись `:99`
+    `record start fps=15 duration_sec=3` → ffprobe `duration=3.000000`,
+    `nb_frames=45`, `avg_frame_rate=15/1`; прежний дефект давал ~111 с
+    видео при 39 с реального времени.
+- P2, курсор `:0`: `User.MovePointer` использовал полный шаг до 25 px;
+  при ускорении Hyprland диагональный шаг 16×24 px давал перелёт и
+  устойчивое колебание (`POINTER_CALIBRATION_FAILED: курсор в (776,516),
+  цель (760,540)`). `pointerStep` демпфирует шаг вдвое (scale 0.5) с
+  сохранением ограничения 25 px; логика вынесена в `movePointer` для теста
+  без `ydotool`.
+  - Проверка: `TestMovePointerDampsPointerAcceleration` (симуляция
+    ускорения 1.5–2×, 6 траекторий) проходит; live на пустом ws5:
+    `click` в (776,516), (760,540), (960,540), (100,100) — `click: ok`,
+    150–417 мс, курсор в пределах ±1 px; ws4/Zen восстановлен.
+- P3, версия: единая `internal/version.Version = "0.4.3"` используется в
+  `computer-used version` и `mcp` `serverInfo`; синхронизированы
+  `dsh-plugin/package.json` (0.4.3), `overlay/default.nix` (0.4.3),
+  `dsh-plugin/README.md`. Проверка: `bin/computer-used version` →
+  `computer-used 0.4.3`; MCP `initialize` → `serverInfo.version=0.4.3`;
+  `node --check dsh-plugin/index.js && node --check dsh-plugin/client.js` ok.
+- Деплой v0.4.3 не выполнялся: manifest/профиль `~/.agent` пока указывают
+  на v0.4.2.
+
+### Зависшая плашка REC (2026-12-25)
+
+Причина: `record.Manager` обновлял `recording.json` только из
+`Start/Stop/List`. При авто-остановке (`duration_sec=2`) или выходе
+рекордера по ошибке одноразовый CLI-процесс уже завершался, и оверлей
+продолжал показывать `REC`, пока кто-нибудь не вызовет `record status`.
+Решение:
+- `Manager.Start` запускает горутину `cmd.Wait()` → `finalizeExited()`
+  (финализация state.json + `syncIndicatorLocked`) и отдельный короткий
+  helper `computer-used __record-watch <pid> <dir> <overlay>` в новой
+  сессии, переживающий CLI-процесс; при выходе рекордера helper обновляет
+  `state.json` и переписывает `recording.json` в `active:false`;
+- регрессионный тест `TestAutoFinalizeIndicatorWithoutManagerCall`:
+  после старта короткой записи опрашивается только `recording.json`
+  (без `List/status`), плашка гаснет сама.
+- Проверка: `go test ./internal/record ./internal/app ./internal/mcp` exit 0;
+  live CLI `record start agent fps=15 duration_sec=2` → сразу
+  `recording.json active:true`, через 3.5 с без вызовов `record` —
+  `{"version":1,"active":false}`, в `state.json` статус `completed`,
+  ffprobe `duration=2.000000`, `nb_frames=30`, watcher завершился.
+  Деплой не выполнялся: запущенный `~/.agent/bin/computer-used` v0.4.2
+  всё ещё содержит старое поведение.

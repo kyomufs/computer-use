@@ -10,10 +10,10 @@ import (
 	"os"
 
 	"github.com/kyomufs/computer-use/internal/app"
+	"github.com/kyomufs/computer-use/internal/version"
 )
 
 const serverName = "computer-use"
-const serverVersion = "0.1.0"
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -69,7 +69,7 @@ func handle(a *app.App, req rpcRequest) rpcResponse {
 		resp.Result = map[string]any{
 			"protocolVersion": "2024-11-05",
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": serverName, "version": serverVersion},
+			"serverInfo":      map[string]any{"name": serverName, "version": version.Version},
 		}
 	case "ping":
 		resp.Result = map[string]any{}

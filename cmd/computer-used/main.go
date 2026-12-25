@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/kyomufs/computer-use/internal/app"
 	"github.com/kyomufs/computer-use/internal/mcp"
+	"github.com/kyomufs/computer-use/internal/record"
+	"github.com/kyomufs/computer-use/internal/version"
 )
-
-const version = "0.1.0"
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `computer-used — computer-use для Linux
@@ -28,13 +29,24 @@ CU_DISABLE=1 стоп-кран, CU_AUDIT_PATH, CU_AGENT_XDG_RUNTIME_DIR, CU_USER
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "__record-watch" {
+		if len(os.Args) < 5 {
+			os.Exit(2)
+		}
+		pid, err := strconv.Atoi(os.Args[2])
+		if err != nil {
+			os.Exit(2)
+		}
+		record.WatchDaemon(pid, os.Args[3], os.Args[4])
+		return
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "version":
-		fmt.Println("computer-used", version)
+		fmt.Println("computer-used", version.Version)
 	case "mcp":
 		a, err := app.New()
 		if err != nil {

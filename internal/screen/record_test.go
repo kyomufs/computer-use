@@ -32,8 +32,10 @@ func TestAgentRecordPlan(t *testing.T) {
 	dir := t.TempDir()
 	ffmpeg := fakeExe(t, dir, "ffmpeg")
 	xwd := fakeExe(t, dir, "xwd")
+	date := fakeExe(t, dir, "date")
 	t.Setenv("CU_FFMPEG", ffmpeg)
 	t.Setenv("CU_XWD", xwd)
+	t.Setenv("CU_DATE", date)
 	a := NewAgent()
 	out := filepath.Join(dir, "out.mp4")
 
@@ -47,6 +49,9 @@ func TestAgentRecordPlan(t *testing.T) {
 	script := plan.Argv[2]
 	for _, want := range []string{
 		`"$XWD" -root -silent`,
+		`start=$("$DATE" +%s%N)`,
+		`target=$((start + n * PERIOD_NS))`,
+		`sleep "$(printf '%d.%09d' $((wait_ns / 1000000000)) $((wait_ns % 1000000000)))"`,
 		`-f xwd_pipe -framerate "$FPS" -i - -an`,
 		`-c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -movflags +faststart "$OUT"`,
 		`set -- -t "$DURATION"`,
@@ -57,6 +62,9 @@ func TestAgentRecordPlan(t *testing.T) {
 	}
 	if got := envValue(plan.Env, "XWD"); got != xwd {
 		t.Errorf("XWD=%q, want %q", got, xwd)
+	}
+	if got := envValue(plan.Env, "DATE"); got != date {
+		t.Errorf("DATE=%q, want %q", got, date)
 	}
 	if got := envValue(plan.Env, "FFMPEG"); got != ffmpeg {
 		t.Errorf("FFMPEG=%q, want %q", got, ffmpeg)
@@ -76,8 +84,8 @@ func TestAgentRecordPlan(t *testing.T) {
 	if got := envValue(plan.Env, "FILTER"); got != "pad=ceil(iw/2)*2:ceil(ih/2)*2" {
 		t.Errorf("FILTER=%q", got)
 	}
-	if got := envValue(plan.Env, "SLEEP"); got != "0.0017" {
-		t.Errorf("SLEEP=%q, want 0.0017", got)
+	if got := envValue(plan.Env, "PERIOD_NS"); got != "66666666" {
+		t.Errorf("PERIOD_NS=%q, want 66666666", got)
 	}
 	if got := envValue(plan.Env, "DISPLAY"); got != ":99" {
 		t.Errorf("DISPLAY=%q, want :99", got)
@@ -94,9 +102,8 @@ func TestAgentRecordPlan(t *testing.T) {
 	if got := envValue(plan.Env, "FRAMES"); got != "0" {
 		t.Errorf("FRAMES=%q, want 0", got)
 	}
-	// fps=10: sleep = 1/10 - 0.065 = 0.035.
-	if got := envValue(plan.Env, "SLEEP"); got != "0.0350" {
-		t.Errorf("SLEEP=%q, want 0.0350", got)
+	if got := envValue(plan.Env, "PERIOD_NS"); got != "100000000" {
+		t.Errorf("PERIOD_NS=%q, want 100000000", got)
 	}
 
 	// Ошибки валидации.

@@ -16,7 +16,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -97,11 +99,14 @@ type stateFile struct {
 // Manager — хранилище и запуск записей. Нулевые Now/WaitTimeout/StartGrace
 // заменяются значениями по умолчанию.
 type Manager struct {
-	Dir         string
-	OverlayPath string
-	Now         func() time.Time
-	WaitTimeout time.Duration
-	StartGrace  time.Duration
+	Dir             string
+	OverlayPath     string
+	Now             func() time.Time
+	WaitTimeout     time.Duration
+	StartGrace      time.Duration
+	WatchExecutable string
+
+	watchers sync.WaitGroup
 }
 
 // DefaultDir возвращает каталог записей: CU_RECORDINGS_DIR,
@@ -123,12 +128,17 @@ func NewManager(dir string) *Manager {
 	if strings.TrimSpace(dir) == "" {
 		dir = DefaultDir()
 	}
+	watchExe := ""
+	if exe, err := os.Executable(); err == nil && filepath.Base(exe) == "computer-used" {
+		watchExe = exe
+	}
 	return &Manager{
-		Dir:         dir,
-		OverlayPath: overlay.RecordingPath(),
-		Now:         time.Now,
-		WaitTimeout: 5 * time.Second,
-		StartGrace:  350 * time.Millisecond,
+		Dir:             dir,
+		OverlayPath:     overlay.RecordingPath(),
+		Now:             time.Now,
+		WaitTimeout:     5 * time.Second,
+		StartGrace:      350 * time.Millisecond,
+		WatchExecutable: watchExe,
 	}
 }
 
@@ -442,8 +452,15 @@ func (m *Manager) Start(opts StartOptions, build BuildFunc) (Recording, error) {
 	}
 	_ = logFile.Close()
 	pid := cmd.Process.Pid
-	// Если MCP-сервер живёт долго, горутина reap'ит дочерний процесс.
-	go func() { _ = cmd.Wait() }()
+	// Горутина reap'ит дочерний процесс и сама финализирует запись/плашку REC:
+	// без этого после авто-стопа (duration_sec) или падения рекордера
+	// recording.json оставался active=true до следующего вызова record.
+	m.watchers.Add(1)
+	go func() {
+		defer m.watchers.Done()
+		_ = cmd.Wait()
+		m.finalizeExited()
+	}()
 
 	// Даём процессу шанс сразу упасть (нет дисплея, неверный output и т.п.).
 	deadline := time.Now().Add(m.startGrace())
@@ -491,7 +508,64 @@ func (m *Manager) Start(opts StartOptions, build BuildFunc) (Recording, error) {
 		return Recording{}, fmt.Errorf("%w: state: %v", ErrFailed, err)
 	}
 	m.syncIndicatorLocked(&st)
+	m.startDetachedWatcher(pid)
 	return rec, nil
+}
+
+// finalizeExited финализирует завершившиеся процессы и переписывает
+// recording.json, чтобы плашка REC исчезла сразу после выхода рекордера.
+func (m *Manager) finalizeExited() {
+	unlock, err := m.lock()
+	if err != nil {
+		return
+	}
+	defer unlock()
+	now := m.now()
+	st, err := m.loadLocked()
+	if err != nil {
+		return
+	}
+	if m.refreshLocked(&st, now) {
+		_ = m.saveLocked(&st)
+	}
+	m.syncIndicatorLocked(&st)
+}
+
+// WaitWatchers ждёт завершения горутин, следящих за процессами записи.
+// Нужен тестам, чтобы временный каталог не удалялся под работающим watcher.
+func (m *Manager) WaitWatchers() { m.watchers.Wait() }
+
+// startDetachedWatcher запускает короткоживущий helper, который переживает
+// одноразовый CLI-процесс `computer-used call record start` и обновляет
+// state.json/recording.json, когда фоновый рекордер завершился сам.
+func (m *Manager) startDetachedWatcher(pid int) {
+	if pid <= 0 || strings.TrimSpace(m.WatchExecutable) == "" {
+		return
+	}
+	cmd := exec.Command(m.WatchExecutable, "__record-watch", strconv.Itoa(pid), m.dir(), m.overlayPath())
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	go func() { _ = cmd.Wait() }()
+}
+
+// WatchDaemon — скрытый режим CLI: ждёт выхода процесса записи pid и
+// финализирует её состояние и индикатор REC.
+func WatchDaemon(pid int, dir, overlayPath string) {
+	if pid <= 0 {
+		return
+	}
+	m := NewManager(dir)
+	m.OverlayPath = overlayPath
+	m.WatchExecutable = ""
+	for processAlive(pid) {
+		time.Sleep(150 * time.Millisecond)
+	}
+	m.finalizeExited()
 }
 
 // Stop останавливает активную запись по recording_id либо по screen

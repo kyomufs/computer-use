@@ -1,6 +1,6 @@
 {
   "name": "dsh-computer-use",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "description": "DSH: computer-use settings, status and packages check, :99 mirror button, routing prompt and tool toggle (including screen recording and REC indicator)",

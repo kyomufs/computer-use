@@ -319,12 +319,20 @@ func (u *User) cursorPos() (int, int, error) {
 // шагах масштаб близок к 1×, а обратная связь по фактической позиции гасит
 // остаточную ошибку. Без ограничения шага большие броски осциллируют.
 func (u *User) MovePointer(x, y int) error {
+	return movePointer(x, y, u.cursorPos, func(sx, sy int) error {
+		return ydotool(u, "mousemove", "-x", strconv.Itoa(sx), "-y", strconv.Itoa(sy))
+	}, time.Sleep)
+}
+
+// movePointer — замкнутый цикл с обратной связью по позиции курсора.
+// Вынесен отдельно, чтобы поведение можно было проверить без ydotool.
+func movePointer(x, y int, cursor func() (int, int, error), move func(int, int) error, sleep func(time.Duration)) error {
 	const maxStep = 25
 	const attempts = 400
 	var cx, cy int
 	for i := 0; i < attempts; i++ {
 		var err error
-		cx, cy, err = u.cursorPos()
+		cx, cy, err = cursor()
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrPointerCalibrationFailed, err)
 		}
@@ -332,20 +340,20 @@ func (u *User) MovePointer(x, y int) error {
 		if absInt(dx) <= 1 && absInt(dy) <= 1 {
 			return nil
 		}
-		sx, sy := clampStep(dx, maxStep), clampStep(dy, maxStep)
-		if err := ydotool(u, "mousemove", "-x", strconv.Itoa(sx), "-y", strconv.Itoa(sy)); err != nil {
+		sx, sy := pointerStep(dx, dy)
+		if err := move(sx, sy); err != nil {
 			return fmt.Errorf("%w: %v", ErrPointerCalibrationFailed, err)
 		}
 		deadline := time.Now().Add(300 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			nx, ny, err := u.cursorPos()
+			nx, ny, err := cursor()
 			if err == nil && (nx != cx || ny != cy) {
 				break
 			}
-			time.Sleep(5 * time.Millisecond)
+			sleep(5 * time.Millisecond)
 		}
 	}
-	cx, cy, err := u.cursorPos()
+	cx, cy, err := cursor()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPointerCalibrationFailed, err)
 	}
@@ -353,6 +361,27 @@ func (u *User) MovePointer(x, y int) error {
 		return nil
 	}
 	return fmt.Errorf("%w: курсор в (%d,%d), цель (%d,%d)", ErrPointerCalibrationFailed, cx, cy, x, y)
+}
+
+// pointerStep ограничивает шаг и демпфирует его вдвое: ydotool на :0
+// ускоряет относительные движения (особенно диагональные), поэтому
+// полный шаг к цели около 20–30 px даёт перелёт и устойчивое колебание.
+func pointerStep(dx, dy int) (int, int) {
+	const maxStep = 25
+	step := func(delta int) int {
+		if delta == 0 {
+			return 0
+		}
+		// Округление половины от нуля: 1→1, 2→1, 3→2, −3→−2.
+		s := delta / 2
+		if delta > 0 {
+			s = (delta + 1) / 2
+		} else {
+			s = (delta - 1) / 2
+		}
+		return clampStep(s, maxStep)
+	}
+	return step(dx), step(dy)
 }
 
 // clampStep ограничивает шаг курсора диапазоном [-max, max].

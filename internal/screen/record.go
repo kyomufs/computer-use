@@ -88,6 +88,10 @@ func (a *Agent) RecordPlan(opts RecordOptions) (RecordPlan, error) {
 	if err != nil {
 		return RecordPlan{}, err
 	}
+	dateBin, err := findRecordBinary("CU_DATE", "date")
+	if err != nil {
+		return RecordPlan{}, err
+	}
 	filter := "pad=ceil(iw/2)*2:ceil(ih/2)*2"
 	if opts.Region != nil {
 		r := opts.Region
@@ -97,11 +101,12 @@ func (a *Agent) RecordPlan(opts RecordOptions) (RecordPlan, error) {
 	if opts.DurationSec > 0 {
 		frames = opts.FPS*opts.DurationSec + opts.FPS
 	}
-	sleepSec := 1.0/float64(opts.FPS) - 0.065
-	if sleepSec < 0 {
-		sleepSec = 0
-	}
+	periodNS := 1000000000 / opts.FPS
 	// Параметры передаются через окружение, чтобы не экранировать их в скрипте.
+	// Захват идёт по абсолютным меткам времени: каждый кадр n должен уйти не
+	// раньше start + n*period. Раньше цикл спал фиксированные 1/fps-0.065 и
+	// захватывал xwd с фактической скоростью ~50-100 fps, из-за чего видео
+	// при fps=15 проигрывалось в замедлении в несколько раз.
 	script := `set -eu
 n=0
 if [ "$DURATION" -gt 0 ]; then
@@ -109,20 +114,27 @@ if [ "$DURATION" -gt 0 ]; then
 else
   set --
 fi
+start=$("$DATE" +%s%N)
 while :; do
   if [ "$FRAMES" -gt 0 ] && [ "$n" -ge "$FRAMES" ]; then break; fi
   "$XWD" -root -silent
   n=$((n + 1))
-  sleep "$SLEEP"
+  target=$((start + n * PERIOD_NS))
+  now=$("$DATE" +%s%N)
+  if [ "$now" -lt "$target" ]; then
+    wait_ns=$((target - now))
+    sleep "$(printf '%d.%09d' $((wait_ns / 1000000000)) $((wait_ns % 1000000000)))"
+  fi
 done | "$FFMPEG" -hide_banner -loglevel error -nostdin -y -f xwd_pipe -framerate "$FPS" -i - -an -vf "$FILTER" "$@" -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -movflags +faststart "$OUT"`
 	env := setEnv(a.baseEnv(),
 		"XWD="+xwd,
+		"DATE="+dateBin,
 		"FFMPEG="+ffmpeg,
 		"OUT="+opts.OutputPath,
 		"FPS="+strconv.Itoa(opts.FPS),
 		"DURATION="+strconv.Itoa(opts.DurationSec),
 		"FRAMES="+strconv.Itoa(frames),
-		"SLEEP="+strconv.FormatFloat(sleepSec, 'f', 4, 64),
+		"PERIOD_NS="+strconv.Itoa(periodNS),
 		"FILTER="+filter,
 	)
 	return RecordPlan{Argv: []string{"/bin/sh", "-c", script}, Env: env}, nil

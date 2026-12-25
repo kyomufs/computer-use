@@ -19,6 +19,7 @@ func newTestManager(t *testing.T) *Manager {
 	m.OverlayPath = filepath.Join(t.TempDir(), "overlay", "recording.json")
 	m.WaitTimeout = 1500 * time.Millisecond
 	m.StartGrace = 100 * time.Millisecond
+	t.Cleanup(m.WaitWatchers)
 	return m
 }
 
@@ -154,6 +155,37 @@ func TestAutoFinalizeCompleted(t *testing.T) {
 	ind, err := overlay.ReadRecording(m.OverlayPath)
 	if err != nil || ind.Active {
 		t.Fatalf("indicator after auto-finalize: %+v, err=%v", ind, err)
+	}
+}
+
+// Плашка REC должна исчезать сама после выхода процесса записи, даже если
+// никто не вызывает status/List/Stop (например, CLI-процесс уже завершился).
+func TestAutoFinalizeIndicatorWithoutManagerCall(t *testing.T) {
+	m := newTestManager(t)
+	rec, err := m.Start(StartOptions{Screen: "agent", FPS: 10}, shellBuild(`printf frame > "$1"; sleep 0.25`))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		ind, err := overlay.ReadRecording(m.OverlayPath)
+		if err != nil {
+			t.Fatalf("ReadRecording: %v", err)
+		}
+		if !ind.Active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("REC indicator did not clear after recorder exited: %+v", ind)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	list, err := m.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != rec.ID || list[0].Status != "completed" {
+		t.Fatalf("recording not finalized: %+v", list)
 	}
 }
 
