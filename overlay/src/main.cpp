@@ -189,12 +189,6 @@ PangoLayout* makeTextLayout(cairo_t* cr) {
     pango_font_description_set_absolute_size(desc, 13.5 * PANGO_SCALE);
     pango_layout_set_font_description(layout, desc);
     pango_font_description_free(desc);
-    cairo_font_options_t* fo = cairo_font_options_create();
-    cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_BEST);
-    cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_SLIGHT);
-    pango_cairo_context_set_font_options(pango_layout_get_context(layout), fo);
-    pango_layout_context_changed(layout);
-    cairo_font_options_destroy(fo);
     return layout;
 }
 
