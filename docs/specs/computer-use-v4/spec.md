@@ -196,3 +196,10 @@ Verify log v0.4.1:
   `on_screen:false`, `screenshot window_id` → `WINDOW_NOT_VISIBLE`; xterm
   `0x01c0000c` rect `{41,82,1044,274}` (вместо wmctrl `y=82`/`104`), `ocr`
   compact — 3 строки, `ocr` окна — точный текст, `occluded:false`.
+- Деплой v0.4.1: коммит `09a622a`, tag `v0.4.1` в `origin`; `~/.agent` коммит
+  `93e5a41` (manifest `computer-use` `v0.4.1`, pin плагина `09a622a0...`);
+  `agent-core sync` + `agent-core profile sync --force` exit 0 (установлен
+  `dsh-computer-use 0.4.1`), `agent-core plan` exit 0, `agent-core profile
+  status` exit 0, `agent-core doctor`: `mcp-computer-use 25 ok`; повторный
+  `CU_E2E_BIN=~/.agent/bin/computer-used CU_E2E_NO_BUILD=1 ./scripts/e2e-ocr.sh`
+  exit 0; для нового ROUTING_TEXT в DSH нужен перезапуск `agent-core.service`.
