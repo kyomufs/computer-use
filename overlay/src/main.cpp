@@ -5,6 +5,7 @@
 // overlay.json) через inotify и рисует:
 //   • плашку «Computer Use — agent is controlling the PC» сверху по центру;
 //   • клик-халло (два расходящихся кольца) в точках действий.
+//   • рамку фокуса по краю активного монитора, пока агент действует на :0.
 // Все поверхности — OVERLAY layer с пустым input-region (клики проходят насквозь)
 // и keyboard_interactivity=none. В idle процесс не рисует и спит в poll().
 
@@ -20,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -48,16 +50,22 @@ constexpr const char* kVersion = "0.3.0";
 constexpr const char* kBannerText = "Computer Use — agent is controlling the PC";
 constexpr const char* kBannerNamespace = "computer-use-overlay";
 constexpr const char* kHaloNamespace = "computer-use-overlay-halo";
+constexpr const char* kFrameNamespace = "computer-use-overlay-frame";
 
 constexpr int kHaloSize = 96;
 constexpr int kHaloHalf = kHaloSize / 2;
 constexpr int kBannerPad = 16;   // запас под тень вокруг капсулы
 constexpr int kBannerMarginTop = 2;
+constexpr int kFrameThickness = 28;  // ширина полосы рамки/свечения вдоль края монитора
 constexpr int kFrameMs = 16;     // ~60 fps во время анимации
 constexpr double kFadeMs = 180.0;
 constexpr double kHaloDurationMs = 500.0;
 constexpr double kHaloSecondDelayMs = 110.0;
 constexpr double kPulsePeriodMs = 1400.0;
+constexpr double kFrameFadeInMs = 220.0;
+constexpr double kFrameFadeOutMs = 320.0;
+constexpr double kFramePulsePeriodMs = 1800.0;
+constexpr double kFrameBoostMs = 200.0;
 
 volatile sig_atomic_t g_running = 1;
 
@@ -271,6 +279,28 @@ struct ShmBuffer {
     bool busy = false;
 };
 
+enum class FrameSide { Top = 0, Bottom = 1, Left = 2, Right = 3 };
+
+struct FrameStrip {
+    FrameSide side = FrameSide::Top;
+    wl_surface* surface = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool configured = false;
+    int width = 0;
+    int height = 0;
+    ShmBuffer buffer;
+};
+
+struct MonitorFrame {
+    App* app = nullptr;
+    Output* output = nullptr;
+    std::array<FrameStrip, 4> strips;
+    int64_t fade_start_steady = 0;
+    int64_t active_until_wall = 0;
+    int64_t last_seq = -1;
+    int64_t activity_steady = 0;
+};
+
 struct BannerSurface {
     App* app = nullptr;
     Output* output = nullptr;
@@ -320,6 +350,7 @@ struct App {
     std::unordered_set<std::string> seen_actions;
     std::unique_ptr<BannerSurface> banner;
     int64_t closed_banner_until = -1;
+    std::unique_ptr<MonitorFrame> frame;
     std::vector<std::unique_ptr<HaloSurface>> halos;
     PillMetrics pill;
 
@@ -343,6 +374,10 @@ struct App {
     void createBanner(Output* out, int64_t steady);
     void destroyBanner(bool closed);
     void onBannerClosed(BannerSurface* b);
+    void createFrame(Output* out, int64_t steady, int64_t active_until);
+    void destroyFrame();
+    void destroyFrameStrip(FrameStrip& s);
+    void drawFrame(MonitorFrame& f, int64_t steady, int64_t wall);
     void destroyHalo(HaloSurface* h);
     void destroyHalosForOutput(Output* out);
 
@@ -455,6 +490,22 @@ void onHaloClosed(void* data, zwlr_layer_surface_v1*) {
 }
 const zwlr_layer_surface_v1_listener kHaloLayerListener = {onHaloConfigure, onHaloClosed};
 
+void onFrameStripConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial,
+                           uint32_t width, uint32_t height) {
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    auto* s = static_cast<FrameStrip*>(data);
+    if (!s) return;
+    if (width > 0) s->width = static_cast<int>(width);
+    if (height > 0) s->height = static_cast<int>(height);
+    s->configured = true;
+}
+
+void onFrameStripClosed(void* data, zwlr_layer_surface_v1*) {
+    if (auto* s = static_cast<FrameStrip*>(data)) s->configured = false;
+}
+
+const zwlr_layer_surface_v1_listener kFrameLayerListener = {onFrameStripConfigure, onFrameStripClosed};
+
 // --- App methods -----------------------------------------------------------
 
 void App::initOutputXdg(Output* o) {
@@ -497,6 +548,7 @@ void App::registryRemove(uint32_t name) {
         Output* o = it->get();
         if (o->global_name != name) continue;
         destroyHalosForOutput(o);
+        if (frame && frame->output == o) destroyFrame();
         if (banner && banner->output == o) destroyBanner(false);
         if (o->xdg) { zxdg_output_v1_destroy(o->xdg); o->xdg = nullptr; }
         if (o->wl) { wl_output_destroy(o->wl); o->wl = nullptr; }
@@ -764,6 +816,87 @@ void App::onBannerClosed(BannerSurface* b) {
     if (banner && banner.get() == b) destroyBanner(true);
 }
 
+void App::destroyFrameStrip(FrameStrip& s) {
+    if (s.layer) { zwlr_layer_surface_v1_destroy(s.layer); s.layer = nullptr; }
+    if (s.surface) { wl_surface_destroy(s.surface); s.surface = nullptr; }
+    destroyBuffer(s.buffer);
+    s.configured = false;
+}
+
+void App::destroyFrame() {
+    if (!frame) return;
+    for (auto& s : frame->strips) destroyFrameStrip(s);
+    frame.reset();
+}
+
+void App::createFrame(Output* out, int64_t steady, int64_t active_until) {
+    if (!compositor || !layer_shell || !out || !out->wl) return;
+    const int out_w = out->logicalWidth();
+    const int out_h = out->logicalHeight();
+    if (out_w <= 2 || out_h <= 2) return;
+    const int t = kFrameThickness;
+    const int vh = std::max(1, out_h - 2 * t);
+
+    struct StripSpec {
+        FrameSide side;
+        int w, h;
+        int top, right, bottom, left;
+        uint32_t anchor;
+    };
+    const std::array<StripSpec, 4> specs = {{
+        {FrameSide::Top, out_w, t, 0, 0, 0, 0,
+         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT},
+        {FrameSide::Bottom, out_w, t, 0, 0, 0, 0,
+         ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT},
+        {FrameSide::Left, t, vh, t, 0, 0, 0,
+         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT},
+        {FrameSide::Right, t, vh, t, 0, 0, 0,
+         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT},
+    }};
+
+    auto f = std::make_unique<MonitorFrame>();
+    f->app = this;
+    f->output = out;
+    f->fade_start_steady = steady;
+    f->active_until_wall = active_until;
+    f->last_seq = state.seq;
+    f->activity_steady = steady;
+
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const auto& sp = specs[i];
+        FrameStrip& s = f->strips[i];
+        s.side = sp.side;
+        s.width = sp.w;
+        s.height = sp.h;
+        s.surface = wl_compositor_create_surface(compositor);
+        if (!s.surface) {
+            for (auto& st : f->strips) destroyFrameStrip(st);
+            return;
+        }
+        if (wl_region* empty = wl_compositor_create_region(compositor)) {
+            wl_surface_set_input_region(s.surface, empty);
+            wl_region_destroy(empty);
+        }
+        s.layer = zwlr_layer_shell_v1_get_layer_surface(
+            layer_shell, s.surface, out->wl, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, kFrameNamespace);
+        if (!s.layer) {
+            for (auto& st : f->strips) destroyFrameStrip(st);
+            return;
+        }
+        zwlr_layer_surface_v1_set_size(s.layer, static_cast<uint32_t>(sp.w),
+                                       static_cast<uint32_t>(sp.h));
+        zwlr_layer_surface_v1_set_anchor(s.layer, sp.anchor);
+        // -1: игнорировать exclusive-зоны, рамка строго по краям монитора.
+        zwlr_layer_surface_v1_set_exclusive_zone(s.layer, -1);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(
+            s.layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        zwlr_layer_surface_v1_set_margin(s.layer, sp.top, sp.right, sp.bottom, sp.left);
+        zwlr_layer_surface_v1_add_listener(s.layer, &kFrameLayerListener, &s);
+        wl_surface_commit(s.surface);
+    }
+    frame = std::move(f);
+}
+
 void App::destroyHalo(HaloSurface* target) {
     auto it = std::find_if(halos.begin(), halos.end(),
                            [&](const std::unique_ptr<HaloSurface>& p) { return p.get() == target; });
@@ -805,6 +938,23 @@ void App::applyState() {
                 destroyBanner(false);
             } else {
                 banner->active_until_wall = state.active_until_ms;
+            }
+        }
+    }
+
+    if (frame) {
+        if (state.active_until_ms <= wall) {
+            destroyFrame();
+        } else {
+            Output* target = chooseBannerOutput();
+            if (!target || target != frame->output) {
+                destroyFrame();
+            } else {
+                frame->active_until_wall = state.active_until_ms;
+                if (state.seq != frame->last_seq) {
+                    frame->last_seq = state.seq;
+                    frame->activity_steady = steady;
+                }
             }
         }
     }
@@ -989,16 +1139,103 @@ void App::drawHalo(HaloSurface& h, int64_t elapsed) {
     wl_surface_commit(h.surface);
 }
 
+void App::drawFrame(MonitorFrame& f, int64_t steady, int64_t wall) {
+    const double elapsed = std::max<double>(0.0, static_cast<double>(steady - f.fade_start_steady));
+    const double remaining = static_cast<double>(f.active_until_wall - wall);
+    double fade = 1.0;
+    if (elapsed < kFrameFadeInMs) fade *= easeOutCubic(elapsed / kFrameFadeInMs);
+    if (remaining < kFrameFadeOutMs) fade *= easeOutCubic(clamp01(remaining / kFrameFadeOutMs));
+    if (fade <= 0.0) return;
+
+    const double pulse = 0.5 + 0.5 * std::sin(2.0 * M_PI * (elapsed / kFramePulsePeriodMs));
+    const double dt = std::max<double>(0.0, static_cast<double>(steady - f.activity_steady));
+    const double boost = std::exp(-dt / kFrameBoostMs);
+    const double brightness = clamp01(fade * (0.74 + 0.16 * pulse + 0.22 * boost));
+    if (brightness <= 0.002) return;
+
+    for (auto& s : f.strips) {
+        if (!s.configured || !s.surface) continue;
+        const int w = s.width;
+        const int h = s.height;
+        if (w <= 0 || h <= 0 || s.buffer.busy) continue;
+        if (!ensureBuffer(s.buffer, w, h)) continue;
+
+        auto* cs = cairo_image_surface_create_for_data(
+            static_cast<unsigned char*>(s.buffer.data), CAIRO_FORMAT_ARGB32, w, h, w * 4);
+        cairo_t* cr = cairo_create(cs);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+
+        cairo_pattern_t* glow = nullptr;
+        switch (s.side) {
+            case FrameSide::Top: glow = cairo_pattern_create_linear(0, 0, 0, h); break;
+            case FrameSide::Bottom: glow = cairo_pattern_create_linear(0, h, 0, 0); break;
+            case FrameSide::Left: glow = cairo_pattern_create_linear(0, 0, w, 0); break;
+            case FrameSide::Right: glow = cairo_pattern_create_linear(w, 0, 0, 0); break;
+        }
+        const double b = brightness;
+        cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.541, 0.706, 0.973, 0.48 * b);
+        cairo_pattern_add_color_stop_rgba(glow, 0.08, 0.541, 0.706, 0.973, 0.25 * b);
+        cairo_pattern_add_color_stop_rgba(glow, 0.30, 0.541, 0.706, 0.973, 0.09 * b);
+        cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.541, 0.706, 0.973, 0.0);
+        cairo_set_source(cr, glow);
+        cairo_paint(cr);
+        cairo_pattern_destroy(glow);
+
+        auto edge = [&](double x, double y, double bw, double bh, double r, double g, double bl,
+                        double a) {
+            cairo_rectangle(cr, x, y, bw, bh);
+            cairo_set_source_rgba(cr, r, g, bl, a * b);
+            cairo_fill(cr);
+        };
+        switch (s.side) {
+            case FrameSide::Top:
+                edge(0, 0, w, 2.0, 0.541, 0.706, 0.973, 0.95);
+                edge(0, 0, w, 1.0, 0.88, 0.93, 1.0, 0.55);
+                break;
+            case FrameSide::Bottom:
+                edge(0, h - 2.0, w, 2.0, 0.541, 0.706, 0.973, 0.95);
+                edge(0, h - 1.0, w, 1.0, 0.88, 0.93, 1.0, 0.55);
+                break;
+            case FrameSide::Left:
+                edge(0, 0, 2.0, h, 0.541, 0.706, 0.973, 0.95);
+                edge(0, 0, 1.0, h, 0.88, 0.93, 1.0, 0.55);
+                break;
+            case FrameSide::Right:
+                edge(w - 2.0, 0, 2.0, h, 0.541, 0.706, 0.973, 0.95);
+                edge(w - 1.0, 0, 1.0, h, 0.88, 0.93, 1.0, 0.55);
+                break;
+        }
+
+        cairo_destroy(cr);
+        cairo_surface_flush(cs);
+        cairo_surface_destroy(cs);
+
+        s.buffer.busy = true;
+        wl_surface_attach(s.surface, s.buffer.buffer, 0, 0);
+        wl_surface_damage(s.surface, 0, 0, w, h);
+        wl_surface_commit(s.surface);
+    }
+}
+
 void App::tick() {
     const int64_t wall = wallNowMs();
     const int64_t steady = steadyNowMs();
 
     if (banner && wall >= banner->active_until_wall) destroyBanner(false);
+    if (frame && wall >= frame->active_until_wall) destroyFrame();
 
     if (!banner && state.active_until_ms > wall && state.active_until_ms != closed_banner_until) {
         if (Output* out = chooseBannerOutput()) createBanner(out, steady);
     }
     if (banner && banner->configured) drawBanner(*banner, steady, wall);
+    if (!frame && state.active_until_ms > wall) {
+        if (Output* out = chooseBannerOutput()) createFrame(out, steady, state.active_until_ms);
+    }
+    if (frame) drawFrame(*frame, steady, wall);
 
     for (size_t i = 0; i < halos.size();) {
         HaloSurface* h = halos[i].get();
@@ -1013,12 +1250,13 @@ void App::tick() {
 }
 
 int App::nextTimeoutMs() const {
-    if (banner || !halos.empty()) return kFrameMs;
+    if (banner || frame || !halos.empty()) return kFrameMs;
     return -1;
 }
 
 void App::teardown() {
     while (!halos.empty()) destroyHalo(halos.back().get());
+    destroyFrame();
     destroyBanner(false);
 
     if (xdg_manager) { zxdg_output_manager_v1_destroy(xdg_manager); xdg_manager = nullptr; }
