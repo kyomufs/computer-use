@@ -216,3 +216,8 @@ Verify log v0.4.1:
 инструмент. В промпте `0.4.2`: `modlens_read_image` разрешён и для текстовых
 моделей, `ocr` рекомендован для текста и `bbox_logical`, при зависании/ошибке
 ModLens — откат на `ocr`.
+- Проверки v0.4.2: `node --check dsh-plugin/index.js` ok; коммит `c8b682c`,
+  tag `v0.4.2` в `origin`; `~/.agent` коммит `05a0298` (manifest `v0.4.2`, pin
+  `c8b682cc...`); `agent-core sync` + `profile sync --force` exit 0 (установлен
+  `dsh-computer-use 0.4.2`), `plan`/`profile status` exit 0, `doctor`:
+  `mcp-computer-use 25 ok`; бинарь `~/.agent/tools/computer-use/v0.4.2/bin/computer-used`.
