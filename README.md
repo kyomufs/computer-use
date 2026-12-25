@@ -12,7 +12,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
 | `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп | `grim -o` + PNG-кроп (окно/область/выход) |
-| `windows` | `wmctrl` + `_NET_CLIENT_LIST_STACKING` | `hyprctl clients` (`z_source: focus_history`) |
+| `windows` | `wmctrl` + `_NET_CLIENT_LIST_STACKING` + `xdotool getwindowgeometry`; `workspace`, `on_active_workspace`, `on_screen` | `hyprctl clients` (`z_source: focus_history`); те же поля |
 | `displays` / `capabilities` | `xdpyinfo` / JSON возможностей | `hyprctl monitors` / JSON возможностей |
 | `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
 | `click` / `drag` / `scroll` | `xdotool` | `ydotool` (шаги курсора с обратной связью) |
@@ -23,7 +23,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `grant_access` / `revoke_access` | lease на окно или `"*"`-сессию (`screen`, `window_id`, `actions`, `ttl_sec`) | то же (требует `confirm:true`, TTL 1–900 с) |
 | `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error | то же |
 | `wait_for`, `audit_tail` | оба | оба |
-| `ocr` | Tesseract на свежем снимке; `bbox_logical` в логических координатах | то же (`window_id`, `region`, `display`, `lang`) |
+| `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical` | то же (`window_id`, `region`, `display`, `lang`, `detail`) |
 | `record` | MP4 H.264: `xwd` → `ffmpeg`, по умолчанию 10 fps | `wf-recorder` (по умолчанию 30 fps, `confirm:true`), `monitor`/`region`/`audio`, REC-плашка |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
@@ -31,9 +31,16 @@ MCP-сервер для агента: собственный экран `:99` (X
 чтения текста сначала пробуй семантику через AT-SPI (`snapshot`, `find`), а если
 её нет или нужны точные координаты текста на канвасе/картинке — вызывай `ocr`
 (Tesseract, `lang` по умолчанию `rus+eng`): он делает свежий снимок как
-`screenshot` (read-only; `window_id` или `region`, опционально `display`) и
-возвращает `text`, `blocks[].lines[].words[]` с `confidence` и `bbox_logical`
-в глобальных логических координатах, а также `path` PNG и метаданные снимка.
+`screenshot` (read-only; `window_id` или `region`, опционально `display`).
+По умолчанию `detail:"compact"` возвращает компактные `text` и плоские
+`lines[]` (`text`, `confidence`, `bbox_logical` в глобальных логических
+координатах) плюс `path` PNG и метаданные снимка; `detail:"full"` добавляет
+вложенные `blocks[].lines[].words[]`. Для текстовой модели надёжнее
+полноэкранный `ocr` без `window_id` (или `region`); `window_id` — когда нужно
+содержимое конкретного окна на активном рабочем столе (`:99` снимает окно
+напрямую, `:0` кропает full-screen). `windows` отдаёт `workspace`,
+`on_active_workspace`, `on_screen` и `visible`: окно с другого рабочего стола
+не попадает на скриншоты, а его `window_id` даёт `WINDOW_NOT_VISIBLE`.
 Ошибки: `OCR_UNAVAILABLE` (нет `tesseract`), `OCR_FAILED`, `INVALID_ARGUMENT`.
 Клик по тексту — центр `bbox_logical` (без `window_id`; для window-relative
 ввода вычти начало окна). Vision (`modlens_readimage`) по-прежнему нужен для
@@ -223,8 +230,10 @@ NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
 - **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
   `:0` — только для Wayland-native задач или по явной просьбе пользователя»,
   а также про логические координаты и `window_id`-relative ввод,
-  `window_screenshot` → vision, `ocr` (AT-SPI сначала, Tesseract для канвасов и
-  точных `bbox_logical`), запись `record` (MP4, `confirm:true` на `:0`,
+  `window_screenshot` → vision только для vision-моделей, `ocr` (AT-SPI сначала,
+  полноэкранный compact `ocr` для текстовых моделей, `detail:"full"` при
+  необходимости, Tesseract для канвасов и точных `bbox_logical`), запись
+  `record` (MP4, `confirm:true` на `:0`,
   REC-плашка) и `grant_access`/`revoke_access`/`batch` (lease, TTL,
   `read`-deny).
 - **ToolMap**: строки `Computer-use (desktop)` с `mcp__computer-use__*` и

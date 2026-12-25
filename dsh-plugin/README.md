@@ -3,10 +3,12 @@
 Плагин DeepSeek Harness для `computer-used`: host (`index.js`) и web-клиент
 (`client.js`) в одном пакете.
 
-- Host: `systemPrompt.section` с правилом про `:99`/`:0`, логические координаты и
-  `window_id`-relative ввод, `window_screenshot`/vision, `ocr` (сначала AT-SPI
-  `snapshot`/`find`; Tesseract для канвасов/картинок/точных `bbox_logical`),
-  `record` (MP4 H.264: `:99` xwd+ffmpeg, `:0` wf-recorder с `confirm:true`,
+- Host: `systemPrompt.section` с правилом про `:99`/`:0`, логические координаты,
+  `workspace`/`on_active_workspace` у `windows` и `window_id`-relative ввод,
+  `window_screenshot`/vision только для vision-моделей, `ocr` (сначала AT-SPI
+  `snapshot`/`find`; полноэкранный compact `ocr` без `window_id` для текстовых
+  моделей; `detail:"full"` для вложенных blocks/words; `window_id` — активное
+  окно), `record` (MP4 H.264: `:99` xwd+ffmpeg, `:0` wf-recorder с `confirm:true`,
   статус/путь, REC-плашка на `:0`), а
   также `grant_access`/`revoke_access`/`batch` (lease, TTL, `read`-deny);
   `tools.guard`, скрывающий `mcp__computer-use__*` при `enabled: false`;
@@ -21,7 +23,8 @@
   проверка пакетов/команд, открытие зеркала) и кнопка **Agent screen** в
   `conversation.input.right` рядом с выбором модели. Данные — конфиг-форма
   (`form.set('enabled', next)`), статус — `GET /computer-use/status`.
-- Версия `0.4.0`: контракт с 25 инструментами (`record`) и REC-индикатором.
+- Версия `0.4.1`: контракт с 25 инструментами (`ocr`, `record`), компактный
+  OCR, workspace-фильтр окон и исправленный промпт для текстовых моделей.
 - Установка и нюансы (двойное объявление записи, `hmr.executing.exit`,
   `tigervnc`) описаны в корневом `README.md`, раздел «Плагин для DSH».
 

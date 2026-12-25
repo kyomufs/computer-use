@@ -52,29 +52,30 @@ type Display struct {
 // Window — окно на экране. Старые поля x/y/w/h сохранены для совместимости;
 // rect дублирует их в логических координатах.
 type Window struct {
-	ID         string   `json:"id"`
-	App        string   `json:"app,omitempty"`
-	Title      string   `json:"title"`
-	Workspace  string   `json:"workspace,omitempty"`
-	X          int      `json:"x"`
-	Y          int      `json:"y"`
-	W          int      `json:"w"`
-	H          int      `json:"h"`
-	Rect       Rect     `json:"rect"`
-	Focused    bool     `json:"focused"`
-	DisplayID  int      `json:"display_id"`
-	Monitor    string   `json:"monitor"`
-	Scale      float64  `json:"scale"`
-	Transform  int      `json:"transform"`
-	OnScreen   bool     `json:"on_screen"`
-	Visible    bool     `json:"visible"`
-	Minimized  bool     `json:"minimized"`
-	Floating   bool     `json:"floating"`
-	Fullscreen bool     `json:"fullscreen"`
-	PID        int      `json:"pid"`
-	ZHint      int      `json:"z_hint"`
-	ZSource    string   `json:"z_source"`
-	OccludedBy []string `json:"occluded_by"`
+	ID                string   `json:"id"`
+	App               string   `json:"app,omitempty"`
+	Title             string   `json:"title"`
+	Workspace         string   `json:"workspace,omitempty"`
+	X                 int      `json:"x"`
+	Y                 int      `json:"y"`
+	W                 int      `json:"w"`
+	H                 int      `json:"h"`
+	Rect              Rect     `json:"rect"`
+	Focused           bool     `json:"focused"`
+	DisplayID         int      `json:"display_id"`
+	Monitor           string   `json:"monitor"`
+	Scale             float64  `json:"scale"`
+	Transform         int      `json:"transform"`
+	OnScreen          bool     `json:"on_screen"`
+	OnActiveWorkspace bool     `json:"on_active_workspace"`
+	Visible           bool     `json:"visible"`
+	Minimized         bool     `json:"minimized"`
+	Floating          bool     `json:"floating"`
+	Fullscreen        bool     `json:"fullscreen"`
+	PID               int      `json:"pid"`
+	ZHint             int      `json:"z_hint"`
+	ZSource           string   `json:"z_source"`
+	OccludedBy        []string `json:"occluded_by"`
 }
 
 // A11yCapability — доступность семантического слоя AT-SPI на экране.

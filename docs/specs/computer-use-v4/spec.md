@@ -150,3 +150,49 @@ scope_paths: internal/record/**, internal/screen/**, internal/app/**, internal/o
 - 2026-12-25 e2e-record (nix shell `xwd wf-recorder`): :99 manual h264 1.5s/12042B, :99 duration h264 2s/12442B, :0 manual h264 3.8s/536228B + REC OCR, :0 duration h264 1.93s/304493B, REC слой исчезает, ошибки RECORDING_ACTIVE/INVALID_ARGUMENT — exit 0.
 - 2026-12-25 финальные проверки: `test -z "$(gofmt -l .)"` ok, `go vet ./...` exit 0, `go test ./...` exit 0; `node --check` index/client ok, `bash -n scripts/*.sh` ok; MCP `tools/list` = 25; `e2e-99.sh` exit 0 (первый прогон дал транзиентный флейк type/key на :99, повтор зелёный — существующее поведение openbox/фокус не из v4), `e2e-user.sh` exit 0 (overlay click/scroll/read, lease/batch/S4/S5/S6 зелёные), `e2e-ocr.sh` exit 0, `e2e-record.sh` exit 0.
 - 2026-12-25 сборка/деплой: `cd overlay && nix-build` exit 0 → `/nix/store/qjc8pl9dqjjm1ajmkmqmmk6b3xn2852f-...-0.4.0`; повторный `nix-build --no-out-link` exit 0 → `/nix/store/cq9gcwqri0fhva2kxrycq805bacfxa1p-...` (бинарники идентичны по sha256 `e530da37...`), `overlay/result` обновлён; `nixfmt` модуля ok; `nixos-rebuild build --flake .#asusfx506hc` exit 0 → `/nix/store/ygpnn41wkjy0dagcm1sxwsavl2zmkm55-nixos-system-asusfx506hc-26.11.20261130.8ffbc60`; `git commit 1a7c586`, tag `v0.4.0` в origin; `~/.agent` commit `4d45dc5`: manifest `v0.4.0`, pin `1a7c586e...::path:dsh-plugin`, ToolMap `Screen recording (MP4)` и комментарий 25 тулов; `agent-core sync` exit 0 → `~/.agent/tools/computer-use/v0.4.0/bin/computer-used`; `agent-core profile sync --force` exit 0 → установлен `dsh-computer-use 0.4.0`; `agent-core plan` exit 0 («изменений нет»); `agent-core profile status` exit 0; `agent-core doctor`: `mcp-computer-use 25 ok`; `CU_E2E_BIN=~/.agent/bin/computer-used CU_E2E_NO_BUILD=1 nix shell nixpkgs#xwd nixpkgs#wf-recorder -c ./scripts/e2e-record.sh` exit 0; overlay service перезапущен на новый store path, `agent-screen/ydotoold/computer-use-overlay` active. DSH (`agent-core.service`) не перезапускал — нужен рестарт с согласия пользователя; `nixos-rebuild switch` — за пользователем.
+
+## Fix v0.4.1 (2026-12-25): OCR и окна для текстовых моделей
+
+По итогам чистого теста агента (DeepSeek V4.1 Flash, без подсказок) на `:99`:
+`windows` путал `:0`-подобные window-id и не отделял скрытые рабочие столы;
+`ocr` с `window_id` брал кроп root-скриншота, а на Openbox `wmctrl -lG` даёт
+`y=104` вместо реального `Y=82` (текст окна оказывался выше кропа); полный JSON
+`ocr` с `blocks[]/words[]` раздувался до десятков килобайт; агент без vision
+шёл в `read_image`/`modlens` вместо `ocr`.
+
+- AC-6 (`internal/screen`): `Window.OnActiveWorkspace` (`json:"on_active_workspace"`);
+  `parseActiveDesktop` (`wmctrl -d`), `parseXdotoolGeometry`; `Agent.Windows`
+  уточняет геометрию через `xdotool getwindowgeometry --shell` и выставляет
+  `workspace`, `on_active_workspace`, `on_screen` (окно на другом WS —
+  `visible:false`, `on_screen:false`). `Agent.Screenshot` с `window_id` на
+  `:99` снимает окно напрямую (`import -window <id>`, fallback root) и для
+  неактивного WS возвращает `WINDOW_NOT_VISIBLE`. На `:0`
+  `parseHyprlandClients` ставит `OnActiveWorkspace = visible && mapped && !hidden`.
+- AC-7 (`internal/ocr`, `internal/app`): `ocr.Result` — `Lines []Line`
+  (`json:"lines,omitempty"`), `Occluded`, `OccludedBy`, `Warnings`;
+  `Result.Compact()` разворачивает `blocks[].lines[]` в плоские `lines[]` без
+  `words` (не мутируя исходник). Инструмент `ocr` принимает `detail`
+  (`compact` по умолчанию, `full` — старые `blocks[].lines[].words[]`), валидирует
+  его до снимка и возвращает compact по умолчанию. `ParseTSV` копирует
+  `Occluded/OccludedBy/Warnings`.
+- AC-8 (плагин `0.4.1`): `ROUTING_TEXT` — `windows` с workspace-полями;
+  текстовой модели — полноэкранный `ocr {screen}` без `window_id` (compact
+  `text`+`lines[]` с `bbox_logical`), `window_id` только для активного окна;
+  `read_image`/`modlens` для PNG только если модель реально видит картинки;
+  при отсутствии vision — `ocr`, не `modlens_read_image`.
+
+Verify log v0.4.1:
+
+- `internal/app/ocr_test.go` (compact/full/invalid detail), новые
+  `internal/screen/geometry_test.go`, `internal/ocr/compact_test.go`;
+  `scripts/e2e-ocr.sh` `check_ocr` понимает compact `lines[]` и full `blocks[]`.
+- `gofmt` ok, `go vet ./...` exit 0, `go test ./...` exit 0, `go build -o
+  bin/computer-used ./cmd/computer-used` ok, `node --check dsh-plugin/index.js`
+  ok, `bash -n scripts/e2e-ocr.sh` ok.
+- `CU_E2E_NO_BUILD=1 timeout 170 ./scripts/e2e-ocr.sh` exit 0 (agent/window
+  HELLO, agent/region HELLO, INVALID_ARGUMENT ×2, WINDOW_NOT_FOUND, user/window
+  USER, overlay read, user/region USER, cleanup; compact-путь проверен).
+- Живой зонд на `:99`: скрытый Chromium `0x00e00002` (WS1) — `on_active_workspace:false`,
+  `on_screen:false`, `screenshot window_id` → `WINDOW_NOT_VISIBLE`; xterm
+  `0x01c0000c` rect `{41,82,1044,274}` (вместо wmctrl `y=82`/`104`), `ocr`
+  compact — 3 строки, `ocr` окна — точный текст, `occluded:false`.

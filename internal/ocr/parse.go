@@ -30,6 +30,9 @@ func ParseTSV(data []byte, meta screen.ScreenshotMeta, lang string) (Result, err
 		Monitor:           meta.Monitor,
 		WindowID:          meta.WindowID,
 		Scale:             meta.Scale,
+		Occluded:          meta.Occluded,
+		OccludedBy:        append([]string(nil), meta.OccludedBy...),
+		Warnings:          append([]string(nil), meta.Warnings...),
 		Blocks:            []Block{},
 	}
 

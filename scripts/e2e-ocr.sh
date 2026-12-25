@@ -145,7 +145,8 @@ with open(png, "rb") as f:
 text = d.get("text") or ""
 assert token.lower() in text.lower(), (token, text)
 words = 0
-for b in d.get("blocks", []):
+if d.get("blocks"):
+  for b in d.get("blocks", []):
     bb = b["bbox_logical"]
     assert 0 <= bb["x"] and 0 <= bb["y"] and bb["w"] > 0 and bb["h"] > 0, bb
     assert bb["x"] + bb["w"] <= sx + sw and bb["y"] + bb["h"] <= sy + sh, (bb, sx, sy, sw, sh)
@@ -161,6 +162,14 @@ for b in d.get("blocks", []):
             assert 0 <= wb["x"] and 0 <= wb["y"] and wb["w"] > 0 and wb["h"] > 0, wb
             assert wb["x"] + wb["w"] <= sx + sw and wb["y"] + wb["h"] <= sy + sh, (wb, sx, sy, sw, sh)
             words += 1
+else:
+  for ln in d.get("lines", []):
+    lb = ln["bbox_logical"]
+    assert 0 <= lb["x"] and 0 <= lb["y"] and lb["w"] > 0 and lb["h"] > 0, lb
+    assert lb["x"] + lb["w"] <= sx + sw and lb["y"] + lb["h"] <= sy + sh, (lb, sx, sy, sw, sh)
+    assert isinstance(ln.get("confidence"), (int, float)) and 0.0 <= ln["confidence"] <= 100.0, ln
+    assert ln.get("text"), ln
+    words += 1
 assert words > 0, ("нет слов OCR", text)
 print(f"OK ocr {screen}/{kind}: слов={words}, lang={lang}, source=({sx},{sy},{sw},{sh}), token={token!r}")
 PY

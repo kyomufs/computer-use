@@ -80,7 +80,26 @@ type Result struct {
 	WindowID          string           `json:"window_id,omitempty"`
 	Scale             float64          `json:"scale"`
 	Text              string           `json:"text"`
-	Blocks            []Block          `json:"blocks"`
+	Lines             []Line           `json:"lines,omitempty"`
+	Blocks            []Block          `json:"blocks,omitempty"`
+	Occluded          bool             `json:"occluded"`
+	OccludedBy        []string         `json:"occluded_by,omitempty"`
+	Warnings          []string         `json:"warnings,omitempty"`
+}
+
+// Compact возвращает компактное представление: плоский список строк
+// (text/bbox_logical/confidence, без вложенных words) и без blocks.
+func (r Result) Compact() Result {
+	lines := make([]Line, 0, len(r.Blocks))
+	for _, b := range r.Blocks {
+		for _, ln := range b.Lines {
+			ln.Words = nil
+			lines = append(lines, ln)
+		}
+	}
+	r.Lines = lines
+	r.Blocks = nil
+	return r
 }
 
 // OCR — движок распознавания. Нулевое значение использует tesseract из PATH.

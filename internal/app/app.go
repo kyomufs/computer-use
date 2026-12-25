@@ -518,7 +518,7 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "windows",
-			Description: "Список окон: id, app/class, title, workspace, геометрия (rect в логических координатах), display/monitor, scale, transform, on_screen/visible/minimized/focused/floating/fullscreen, pid, z_hint/z_source, occluded_by.",
+			Description: "Список окон: id, app/class, title, workspace (и on_active_workspace), геометрия (rect в логических координатах клиента), display/monitor, scale, transform, on_screen/visible/minimized/focused/floating/fullscreen, pid, z_hint/z_source, occluded_by. Окно на другом рабочем столе имеет on_screen=false, on_active_workspace=false.",
 			Schema:      map[string]any{"type": "object", "properties": map[string]any{"screen": screenEnum()}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
@@ -535,7 +535,7 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "ocr",
-			Description: "Распознать текст на снимке экрана через Tesseract (read-only, локально). Снимает экран как screenshot (взаимоисключающие window_id / region{x,y,w,h}, опционально display) и возвращает JSON: text, blocks[].lines[].words[] с text, confidence и bbox_logical (глобальные логические координаты), source_rect_logical, image_px, path PNG. lang — языки Tesseract, по умолчанию rus+eng. Ошибки: OCR_UNAVAILABLE (нет tesseract), OCR_FAILED, INVALID_ARGUMENT. Сначала пробуй AT-SPI snapshot/find; OCR — для канвасов, Flutter, картинок и точных координат текста.",
+			Description: "Распознать текст на снимке экрана через Tesseract (read-only, локально). Основной путь для текста: вызови ocr {screen} БЕЗ window_id — полноэкранный снимок читает все видимые окна. Если указан window_id, окно должно быть на активном рабочем столе; на :99 снимается само содержимое окна (без перекрывающих окон), occluded/occluded_by описывают геометрическое перекрытие. Возвращает JSON: text, lines[] (text, confidence, bbox_logical — глобальные логические координаты), source_rect_logical, image_px, path PNG; detail=compact (по умолчанию) без вложенных blocks/words, detail=full — полная структура blocks[].lines[].words[]. lang — языки Tesseract, по умолчанию rus+eng. Ошибки: OCR_UNAVAILABLE (нет tesseract), OCR_FAILED, INVALID_ARGUMENT. Сначала пробуй AT-SPI snapshot/find; OCR — для канвасов, Flutter, картинок и точных координат текста.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
@@ -545,6 +545,7 @@ func (a *App) baseTools() []Tool {
 				}, "required": []string{"x", "y", "w", "h"}, "description": "Логический прямоугольник на экране"},
 				"display": map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
 				"lang":    map[string]any{"type": "string", "description": "Языки Tesseract через +, по умолчанию rus+eng"},
+				"detail":  map[string]any{"type": "string", "enum": []string{"compact", "full"}, "description": "compact (по умолчанию): плоские lines[] без words; full: blocks[].lines[].words[]"},
 			}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
@@ -562,6 +563,13 @@ func (a *App) baseTools() []Tool {
 				if err := ocr.ValidateLang(lang); err != nil {
 					return Result{}, err
 				}
+				detail := str(args, "detail")
+				if detail == "" {
+					detail = "compact"
+				}
+				if detail != "compact" && detail != "full" {
+					return Result{}, fmt.Errorf("%w: ocr.detail: ожидается compact|full", screen.ErrInvalidArgument)
+				}
 				shot, err := b.Screenshot(opts)
 				if err != nil {
 					return Result{}, err
@@ -573,6 +581,9 @@ func (a *App) baseTools() []Tool {
 				res, err := engine.Recognize(context.Background(), shot.Meta, lang)
 				if err != nil {
 					return Result{}, err
+				}
+				if detail == "compact" {
+					res = res.Compact()
 				}
 				j, _ := json.MarshalIndent(res, "", "  ")
 				return Result{Text: string(j), Data: res}, nil

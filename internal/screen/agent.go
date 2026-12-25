@@ -89,6 +89,9 @@ func (a *Agent) Screenshot(opts ScreenshotOptions) (ScreenshotResult, error) {
 		if win == nil {
 			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не найдено", ErrWindowNotFound, opts.WindowID)
 		}
+		if !win.OnActiveWorkspace {
+			return ScreenshotResult{}, fmt.Errorf("%w: окно %q не на активном рабочем столе (workspace %s)", ErrWindowNotVisible, opts.WindowID, win.Workspace)
+		}
 		if !win.Visible || win.Minimized || win.W <= 0 || win.H <= 0 || !win.OnScreen {
 			return ScreenshotResult{}, fmt.Errorf("%w: окно %q скрыто/свёрнуто/вне экрана", ErrWindowNotVisible, opts.WindowID)
 		}
@@ -111,15 +114,29 @@ func (a *Agent) Screenshot(opts ScreenshotOptions) (ScreenshotResult, error) {
 		return ScreenshotResult{}, err
 	}
 	src := shotPath("agent-src")
-	if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", "root", src); err != nil {
-		os.Remove(src)
-		return ScreenshotResult{}, err
+	direct := win != nil
+	if direct {
+		if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", win.ID, src); err != nil {
+			os.Remove(src)
+			direct = false
+		}
 	}
-	crop := pixel
-	if kind == "screen" {
-		crop = pixel
+	if !direct {
+		if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", "root", src); err != nil {
+			os.Remove(src)
+			return ScreenshotResult{}, err
+		}
 	}
-	pngBytes, finalPath, size, err := saveScreenshot("agent", src, &crop)
+	var crop *Rect = &pixel
+	if direct {
+		if win.Rect == target {
+			crop = nil
+		} else {
+			rel := Rect{X: target.X - win.Rect.X, Y: target.Y - win.Rect.Y, W: target.W, H: target.H}
+			crop = &rel
+		}
+	}
+	pngBytes, finalPath, size, err := saveScreenshot("agent", src, crop)
 	if err != nil {
 		return ScreenshotResult{}, err
 	}
@@ -168,6 +185,10 @@ func (a *Agent) Windows() ([]Window, error) {
 		return nil, err
 	}
 	wins := parseWmctrlList(out)
+	active := ""
+	if desks, derr := run(a.baseEnv(), 3*time.Second, "wmctrl", "-d"); derr == nil {
+		active = parseActiveDesktop(desks)
+	}
 
 	focusedID, _ := a.ActiveWindow()
 
@@ -179,6 +200,12 @@ func (a *Agent) Windows() ([]Window, error) {
 		d0 = Display{ID: 0, Name: "screen0", Scale: 1}
 	}
 	for i := range wins {
+		if geo, gerr := run(a.baseEnv(), 2*time.Second, "xdotool", "getwindowgeometry", "--shell", wins[i].ID); gerr == nil {
+			if r, ok := parseXdotoolGeometry(geo); ok {
+				wins[i].X, wins[i].Y, wins[i].W, wins[i].H = r.X, r.Y, r.W, r.H
+				wins[i].Rect = r
+			}
+		}
 		wins[i].Focused = strings.EqualFold(wins[i].ID, focusedID)
 		wins[i].DisplayID = d0.ID
 		wins[i].Monitor = d0.Name
@@ -187,10 +214,13 @@ func (a *Agent) Windows() ([]Window, error) {
 			wins[i].Scale = 1
 		}
 		wins[i].Transform = d0.Transform
+		wins[i].OnActiveWorkspace = active == "" || wins[i].Workspace == active
+		visible := wins[i].OnActiveWorkspace && wins[i].W > 0 && wins[i].H > 0
+		wins[i].Visible = visible
 		if len(displays) > 0 {
-			wins[i].OnScreen = wins[i].Rect.Intersects(d0.Rect)
+			wins[i].OnScreen = visible && wins[i].Rect.Intersects(d0.Rect)
 		} else {
-			wins[i].OnScreen = wins[i].W > 0 && wins[i].H > 0
+			wins[i].OnScreen = visible
 		}
 		wins[i].Minimized = false
 	}

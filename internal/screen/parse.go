@@ -53,6 +53,54 @@ func parseWmctrlList(out []byte) []Window {
 	return wins
 }
 
+// parseActiveDesktop возвращает номер активного рабочего стола из `wmctrl -d`
+// (строка со звёздочкой в поле состояния).
+func parseActiveDesktop(out []byte) string {
+	for _, ln := range strings.Split(string(out), "\n") {
+		f := strings.Fields(ln)
+		if len(f) >= 2 && f[1] == "*" {
+			return f[0]
+		}
+	}
+	return ""
+}
+
+// parseXdotoolGeometry разбирает `xdotool getwindowgeometry --shell <id>`.
+// В отличие от `wmctrl -lG`, xdotool возвращает реальные координаты клиента
+// (wmctrl на Openbox прибавляет к Y высоту декорации).
+func parseXdotoolGeometry(out []byte) (Rect, bool) {
+	var r Rect
+	seen := 0
+	for _, ln := range strings.Split(string(out), "\n") {
+		kv := strings.SplitN(strings.TrimSpace(ln), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(kv[1]))
+		if err != nil {
+			continue
+		}
+		switch kv[0] {
+		case "X":
+			r.X = n
+			seen++
+		case "Y":
+			r.Y = n
+			seen++
+		case "WIDTH":
+			r.W = n
+			seen++
+		case "HEIGHT":
+			r.H = n
+			seen++
+		}
+	}
+	if seen != 4 || r.W <= 0 || r.H <= 0 {
+		return Rect{}, false
+	}
+	return r, true
+}
+
 // parseStackingOrder достаёт window id из вывода
 // `xprop -root _NET_CLIENT_LIST_STACKING` (порядок снизу вверх).
 func parseStackingOrder(out []byte) []string {
@@ -180,17 +228,18 @@ func parseHyprlandClients(out []byte, monitors []Display) ([]Window, error) {
 			ID: r.Address, App: r.Class, Title: r.Title,
 			Workspace: r.Workspace.Name,
 			X:         x, Y: y, W: w, H: h,
-			Rect:       Rect{X: x, Y: y, W: w, H: h},
-			Focused:    r.FocusHistoryID == 0,
-			DisplayID:  r.Monitor,
-			OnScreen:   r.Visible && r.Mapped && !r.Hidden,
-			Visible:    r.Mapped && !r.Hidden,
-			Minimized:  !r.Mapped || r.Hidden,
-			Floating:   r.Floating,
-			Fullscreen: r.Fullscreen != 0,
-			PID:        r.PID,
-			ZHint:      r.FocusHistoryID,
-			ZSource:    "focus_history",
+			Rect:              Rect{X: x, Y: y, W: w, H: h},
+			Focused:           r.FocusHistoryID == 0,
+			DisplayID:         r.Monitor,
+			OnScreen:          r.Visible && r.Mapped && !r.Hidden,
+			OnActiveWorkspace: r.Visible && r.Mapped && !r.Hidden,
+			Visible:           r.Mapped && !r.Hidden,
+			Minimized:         !r.Mapped || r.Hidden,
+			Floating:          r.Floating,
+			Fullscreen:        r.Fullscreen != 0,
+			PID:               r.PID,
+			ZHint:             r.FocusHistoryID,
+			ZSource:           "focus_history",
 		}
 		if hasMon {
 			win.Monitor = m.Name

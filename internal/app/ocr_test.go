@@ -60,7 +60,8 @@ func TestOCRTool(t *testing.T) {
 		t.Fatalf("ocr result is not json: %v\n%s", err, res.Text)
 	}
 	if out.Engine != "tesseract" || out.Lang != "rus+eng" || out.Text != "Привет" ||
-		len(out.Blocks) != 1 || out.Blocks[0].Lines[0].Words[0].BBox != (screen.Rect{X: 150, Y: 250, W: 60, H: 20}) {
+		len(out.Blocks) != 0 || len(out.Lines) != 1 || len(out.Lines[0].Words) != 0 ||
+		out.Lines[0].BBox != (screen.Rect{X: 150, Y: 250, W: 60, H: 20}) {
 		t.Fatalf("ocr result wrong: %+v", out)
 	}
 	if _, ok := res.Data.(ocr.Result); !ok {
@@ -68,6 +69,20 @@ func TestOCRTool(t *testing.T) {
 	}
 	if res.Image != nil {
 		t.Fatal("ocr must not return the screenshot image")
+	}
+
+	// detail=full возвращает вложенные blocks/lines/words.
+	resFull, err := a.RunTool("ocr", map[string]any{"screen": "user", "window_id": "0xabc", "detail": "full"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var full ocr.Result
+	if err := json.Unmarshal([]byte(resFull.Text), &full); err != nil {
+		t.Fatalf("full ocr result is not json: %v\n%s", err, resFull.Text)
+	}
+	if len(full.Blocks) != 1 || len(full.Blocks[0].Lines[0].Words) != 1 ||
+		full.Blocks[0].Lines[0].Words[0].BBox != (screen.Rect{X: 150, Y: 250, W: 60, H: 20}) {
+		t.Fatalf("full ocr result wrong: %+v", full)
 	}
 
 	// Явный lang доходит до движка.
@@ -91,6 +106,9 @@ func TestOCRToolErrors(t *testing.T) {
 	fake.shotOpts = screen.ScreenshotOptions{}
 	if _, err := a.RunTool("ocr", map[string]any{"screen": "user", "lang": "rus+;id"}); !errors.Is(err, screen.ErrInvalidArgument) {
 		t.Fatalf("want INVALID_ARGUMENT, got %v", err)
+	}
+	if _, err := a.RunTool("ocr", map[string]any{"screen": "user", "detail": "verbose"}); !errors.Is(err, screen.ErrInvalidArgument) {
+		t.Fatalf("want INVALID_ARGUMENT for bad detail, got %v", err)
 	}
 	if fake.shotOpts != (screen.ScreenshotOptions{}) {
 		t.Fatalf("screenshot must not be called before lang validation: %+v", fake.shotOpts)
