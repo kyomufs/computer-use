@@ -47,7 +47,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.4.0";
+constexpr const char* kVersion = "0.4.3";
 constexpr const char* kBannerText = "Computer Use — agent is controlling the PC";
 constexpr const char* kBannerNamespace = "computer-use-overlay";
 constexpr const char* kHaloNamespace = "computer-use-overlay-halo";
@@ -63,16 +63,19 @@ constexpr int kRecPad = 12;       // запас под тень вокруг REC
 constexpr int kRecPillHeight = 32;
 constexpr int kRecRedrawMs = 250;
 constexpr double kRecPulsePeriodMs = 1600.0;
-constexpr int kFrameThickness = 28;  // ширина полосы рамки/свечения вдоль края монитора
+constexpr int kFrameMargin = 10;     // отступ тонкой рамки от края монитора
+constexpr double kFrameRadius = 24.0;
 constexpr int kFrameMs = 16;     // ~60 fps во время анимации
+constexpr int kFrameBand = 24;   // толщина полосы, покрывающей кромку и её свечение
+constexpr int kFrameCorner = 40; // размер углового фрагмента (скругление + запас под свечение)
 constexpr double kFadeMs = 180.0;
 constexpr double kHaloDurationMs = 500.0;
 constexpr double kHaloSecondDelayMs = 110.0;
 constexpr double kPulsePeriodMs = 1400.0;
-constexpr double kFrameFadeInMs = 220.0;
-constexpr double kFrameFadeOutMs = 320.0;
-constexpr double kFramePulsePeriodMs = 1800.0;
-constexpr double kFrameBoostMs = 200.0;
+constexpr double kFrameFadeInMs = 240.0;
+constexpr double kFrameFadeOutMs = 360.0;
+constexpr double kFramePulsePeriodMs = 4200.0;
+constexpr double kFrameBoostMs = 260.0;
 
 volatile sig_atomic_t g_running = 1;
 
@@ -362,22 +365,32 @@ struct ShmBuffer {
     bool busy = false;
 };
 
-enum class FrameSide { Top = 0, Bottom = 1, Left = 2, Right = 3 };
-
-struct FrameStrip {
-    FrameSide side = FrameSide::Top;
+struct FramePiece {
     wl_surface* surface = nullptr;
     zwlr_layer_surface_v1* layer = nullptr;
     bool configured = false;
     int width = 0;
     int height = 0;
+    int gx = 0;
+    int gy = 0;
+    uint32_t anchor = 0;
+    int margin_top = 0;
+    int margin_right = 0;
+    int margin_bottom = 0;
+    int margin_left = 0;
     ShmBuffer buffer;
 };
 
 struct MonitorFrame {
     App* app = nullptr;
     Output* output = nullptr;
-    std::array<FrameStrip, 4> strips;
+    int monitor_width = 0;
+    int monitor_height = 0;
+    std::array<FramePiece, 8> pieces;
+    std::vector<uint8_t> art; // заранее отрисованная рамка в полном разрешении
+    wl_callback* frame_cb = nullptr;
+    bool frame_ready = true;
+    int64_t last_draw_steady = -1000000;
     int64_t fade_start_steady = 0;
     int64_t active_until_wall = 0;
     int64_t last_seq = -1;
@@ -392,6 +405,7 @@ struct BannerSurface {
     bool configured = false;
     int width = 0;
     int height = 0;
+    int64_t last_draw_steady = -1000000;
     int64_t fade_start_steady = 0;
     int64_t active_until_wall = 0;
     ShmBuffer buffer;
@@ -422,6 +436,7 @@ struct HaloSurface {
     double cy = kHaloHalf;
     int64_t start_steady = 0;
     int64_t duration_ms = 500;
+    int64_t last_draw_steady = -1000000;
     ShmBuffer buffer;
 };
 
@@ -484,7 +499,6 @@ struct App {
     void onRecClosed(RecSurface* r);
     void createFrame(Output* out, int64_t steady, int64_t active_until);
     void destroyFrame();
-    void destroyFrameStrip(FrameStrip& s);
     void drawFrame(MonitorFrame& f, int64_t steady, int64_t wall);
     void destroyHalo(HaloSurface* h);
     void destroyHalosForOutput(Output* out);
@@ -613,21 +627,30 @@ void onHaloClosed(void* data, zwlr_layer_surface_v1*) {
 }
 const zwlr_layer_surface_v1_listener kHaloLayerListener = {onHaloConfigure, onHaloClosed};
 
-void onFrameStripConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial,
-                           uint32_t width, uint32_t height) {
+void onFrameConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial,
+                      uint32_t width, uint32_t height) {
     zwlr_layer_surface_v1_ack_configure(layer, serial);
-    auto* s = static_cast<FrameStrip*>(data);
-    if (!s) return;
-    if (width > 0) s->width = static_cast<int>(width);
-    if (height > 0) s->height = static_cast<int>(height);
-    s->configured = true;
+    auto* p = static_cast<FramePiece*>(data);
+    if (!p) return;
+    if (width > 0) p->width = static_cast<int>(width);
+    if (height > 0) p->height = static_cast<int>(height);
+    p->configured = true;
 }
 
-void onFrameStripClosed(void* data, zwlr_layer_surface_v1*) {
-    if (auto* s = static_cast<FrameStrip*>(data)) s->configured = false;
+void onFrameClosed(void* data, zwlr_layer_surface_v1*) {
+    if (auto* p = static_cast<FramePiece*>(data)) p->configured = false;
 }
 
-const zwlr_layer_surface_v1_listener kFrameLayerListener = {onFrameStripConfigure, onFrameStripClosed};
+const zwlr_layer_surface_v1_listener kFrameLayerListener = {onFrameConfigure, onFrameClosed};
+
+void onFramePulse(void* data, wl_callback* cb, uint32_t) {
+    auto* f = static_cast<MonitorFrame*>(data);
+    if (f && f->frame_cb == cb) f->frame_cb = nullptr;
+    wl_callback_destroy(cb);
+    if (f) f->frame_ready = true;
+}
+
+const wl_callback_listener kFramePulseListener = {onFramePulse};
 
 // --- App methods -----------------------------------------------------------
 
@@ -1024,83 +1047,97 @@ void App::onRecClosed(RecSurface* r) {
     if (rec && rec.get() == r) destroyRec(true);
 }
 
-void App::destroyFrameStrip(FrameStrip& s) {
-    if (s.layer) { zwlr_layer_surface_v1_destroy(s.layer); s.layer = nullptr; }
-    if (s.surface) { wl_surface_destroy(s.surface); s.surface = nullptr; }
-    destroyBuffer(s.buffer);
-    s.configured = false;
-}
-
 void App::destroyFrame() {
     if (!frame) return;
-    for (auto& s : frame->strips) destroyFrameStrip(s);
+    if (frame->frame_cb) {
+        wl_callback_destroy(frame->frame_cb);
+        frame->frame_cb = nullptr;
+    }
+    for (auto& p : frame->pieces) {
+        if (p.layer) { zwlr_layer_surface_v1_destroy(p.layer); p.layer = nullptr; }
+        if (p.surface) { wl_surface_destroy(p.surface); p.surface = nullptr; }
+        destroyBuffer(p.buffer);
+    }
     frame.reset();
 }
+
+static std::vector<uint8_t> buildFrameArt(int w, int h);
 
 void App::createFrame(Output* out, int64_t steady, int64_t active_until) {
     if (!compositor || !layer_shell || !out || !out->wl) return;
     const int out_w = out->logicalWidth();
     const int out_h = out->logicalHeight();
     if (out_w <= 2 || out_h <= 2) return;
-    const int t = kFrameThickness;
-    const int vh = std::max(1, out_h - 2 * t);
-
-    struct StripSpec {
-        FrameSide side;
-        int w, h;
-        int top, right, bottom, left;
-        uint32_t anchor;
-    };
-    const std::array<StripSpec, 4> specs = {{
-        {FrameSide::Top, out_w, t, 0, 0, 0, 0,
-         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT},
-        {FrameSide::Bottom, out_w, t, 0, 0, 0, 0,
-         ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT},
-        {FrameSide::Left, t, vh, t, 0, 0, 0,
-         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT},
-        {FrameSide::Right, t, vh, t, 0, 0, 0,
-         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT},
-    }};
 
     auto f = std::make_unique<MonitorFrame>();
     f->app = this;
     f->output = out;
+    f->monitor_width = out_w;
+    f->monitor_height = out_h;
     f->fade_start_steady = steady;
     f->active_until_wall = active_until;
     f->last_seq = state.seq;
     f->activity_steady = steady;
+    f->art = buildFrameArt(out_w, out_h);
+    if (f->art.empty()) return;
 
-    for (size_t i = 0; i < specs.size(); ++i) {
-        const auto& sp = specs[i];
-        FrameStrip& s = f->strips[i];
-        s.side = sp.side;
-        s.width = sp.w;
-        s.height = sp.h;
-        s.surface = wl_compositor_create_surface(compositor);
-        if (!s.surface) {
-            for (auto& st : f->strips) destroyFrameStrip(st);
-            return;
+    if (out_w < 2 * kFrameCorner + 2 || out_h < 2 * kFrameCorner + 2) return;
+    const int C = kFrameCorner;
+    const int B = kFrameBand;
+    const int tw = out_w - 2 * C;
+    const int sh = out_h - 2 * C;
+    constexpr uint32_t T = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+    constexpr uint32_t R = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    constexpr uint32_t BOT = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+    constexpr uint32_t L = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+    struct Spec { int gx, gy, w, h; int mt, mr, mb, ml; uint32_t anchor; };
+    // Восемь небольших поверхностей вместо одной на весь монитор: полный
+    // фон 1920×1080 на 60 fps в Cairo съедал почти целое ядро, а для рамки
+    // нужна лишь узкая полоса вдоль краёв. Все фрагменты рисуют один и тот
+    // же глобальный контур, поэтому стыки остаются бесшовными.
+    const std::array<Spec, 8> specs = {{
+        {0,       0,       C,  C,  0, 0, 0, 0, T | L},   // top-left
+        {C,       0,       tw, B,  0, 0, 0, C, T | L},   // top
+        {out_w - C, 0,     C,  C,  0, 0, 0, 0, T | R},   // top-right
+        {out_w - B, C,     B,  sh, C, 0, 0, 0, T | R},   // right
+        {out_w - C, out_h - C, C, C, 0, 0, 0, 0, BOT | R}, // bottom-right
+        {C,       out_h - B, tw, B, 0, 0, 0, C, BOT | L}, // bottom
+        {0,       out_h - C, C, C, 0, 0, 0, 0, BOT | L}, // bottom-left
+        {0,       C,       B,  sh, C, 0, 0, 0, T | L},   // left
+    }};
+    auto cleanup = [&]() {
+        for (auto& p : f->pieces) {
+            if (p.layer) { zwlr_layer_surface_v1_destroy(p.layer); p.layer = nullptr; }
+            if (p.surface) { wl_surface_destroy(p.surface); p.surface = nullptr; }
+            destroyBuffer(p.buffer);
         }
+    };
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const Spec& s = specs[i];
+        FramePiece& p = f->pieces[i];
+        p.gx = s.gx; p.gy = s.gy;
+        p.width = s.w; p.height = s.h;
+        p.anchor = s.anchor;
+        p.margin_top = s.mt; p.margin_right = s.mr;
+        p.margin_bottom = s.mb; p.margin_left = s.ml;
+        p.surface = wl_compositor_create_surface(compositor);
+        if (!p.surface) { cleanup(); return; }
         if (wl_region* empty = wl_compositor_create_region(compositor)) {
-            wl_surface_set_input_region(s.surface, empty);
+            wl_surface_set_input_region(p.surface, empty);
             wl_region_destroy(empty);
         }
-        s.layer = zwlr_layer_shell_v1_get_layer_surface(
-            layer_shell, s.surface, out->wl, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, kFrameNamespace);
-        if (!s.layer) {
-            for (auto& st : f->strips) destroyFrameStrip(st);
-            return;
-        }
-        zwlr_layer_surface_v1_set_size(s.layer, static_cast<uint32_t>(sp.w),
-                                       static_cast<uint32_t>(sp.h));
-        zwlr_layer_surface_v1_set_anchor(s.layer, sp.anchor);
+        p.layer = zwlr_layer_shell_v1_get_layer_surface(
+            layer_shell, p.surface, out->wl, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, kFrameNamespace);
+        if (!p.layer) { cleanup(); return; }
+        zwlr_layer_surface_v1_set_size(p.layer, s.w, s.h);
+        zwlr_layer_surface_v1_set_anchor(p.layer, s.anchor);
         // -1: игнорировать exclusive-зоны, рамка строго по краям монитора.
-        zwlr_layer_surface_v1_set_exclusive_zone(s.layer, -1);
+        zwlr_layer_surface_v1_set_exclusive_zone(p.layer, -1);
         zwlr_layer_surface_v1_set_keyboard_interactivity(
-            s.layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-        zwlr_layer_surface_v1_set_margin(s.layer, sp.top, sp.right, sp.bottom, sp.left);
-        zwlr_layer_surface_v1_add_listener(s.layer, &kFrameLayerListener, &s);
-        wl_surface_commit(s.surface);
+            p.layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        zwlr_layer_surface_v1_set_margin(p.layer, s.mt, s.mr, s.mb, s.ml);
+        zwlr_layer_surface_v1_add_listener(p.layer, &kFrameLayerListener, &p);
+        wl_surface_commit(p.surface);
     }
     frame = std::move(f);
 }
@@ -1201,11 +1238,13 @@ void App::applyRecording() {
 
 void App::drawBanner(BannerSurface& b, int64_t steady, int64_t wall) {
     if (!b.configured || !b.surface) return;
+    if (steady - b.last_draw_steady < kFrameMs) return;
     const int w = b.width > 0 ? b.width : pill.surf_w;
     const int h = b.height > 0 ? b.height : pill.surf_h;
     if (w <= 0 || h <= 0) return;
     if (b.buffer.busy) return;
     if (!ensureBuffer(b.buffer, w, h)) return;
+    b.last_draw_steady = steady;
 
     const double elapsed = std::max<double>(0.0, static_cast<double>(steady - b.fade_start_steady));
     const double remaining = static_cast<double>(b.active_until_wall - wall);
@@ -1449,7 +1488,77 @@ void App::drawHalo(HaloSurface& h, int64_t elapsed) {
     wl_surface_commit(h.surface);
 }
 
+static std::vector<uint8_t> buildFrameArt(int w, int h) {
+    if (w <= 2 * kFrameMargin + 4 || h <= 2 * kFrameMargin + 4) return {};
+    std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4, 0);
+    auto* cs = cairo_image_surface_create_for_data(
+        pixels.data(), CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    cairo_t* cr = cairo_create(cs);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    const double x = kFrameMargin;
+    const double y = kFrameMargin;
+    const double fw = w - 2.0 * kFrameMargin;
+    const double fh = h - 2.0 * kFrameMargin;
+    const double radius = kFrameRadius;
+
+    // Авроровый градиент по диагонали: небесно-голубой → лаванда → мята.
+    auto aurora = [&](double alpha) {
+        cairo_pattern_t* g = cairo_pattern_create_linear(x, y, x + fw, y + fh);
+        cairo_pattern_add_color_stop_rgba(g, 0.00, 0.541, 0.706, 0.973, 0.96 * alpha);
+        cairo_pattern_add_color_stop_rgba(g, 0.42, 0.718, 0.741, 1.000, 0.96 * alpha);
+        cairo_pattern_add_color_stop_rgba(g, 1.00, 0.560, 0.906, 0.847, 0.96 * alpha);
+        return g;
+    };
+
+    // Мягкое свечение: вложенные широкие обводки одного скруглённого контура.
+    for (int i = 8; i >= 1; --i) {
+        const double lw = 2.0 + i * 1.7;
+        const double a = 0.010 + 0.0028 * (8 - i);
+        roundedRect(cr, x, y, fw, fh, radius);
+        cairo_pattern_t* g = aurora(a);
+        cairo_set_source(cr, g);
+        cairo_set_line_width(cr, lw);
+        cairo_stroke(cr);
+        cairo_pattern_destroy(g);
+    }
+
+    // Тёмная подложка для контраста на светлых обоях.
+    roundedRect(cr, x, y, fw, fh, radius);
+    cairo_set_source_rgba(cr, 0.03, 0.05, 0.10, 0.28);
+    cairo_set_line_width(cr, 3.0);
+    cairo_stroke(cr);
+
+    // Тонкая стеклянная кромка.
+    roundedRect(cr, x, y, fw, fh, radius);
+    cairo_pattern_t* g = aurora(0.92);
+    cairo_set_source(cr, g);
+    cairo_set_line_width(cr, 1.5);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(g);
+
+    // Внутренний световой блик.
+    roundedRect(cr, x + 1.0, y + 1.0, fw - 2.0, fh - 2.0, radius - 1.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
+    cairo_set_line_width(cr, 0.8);
+    cairo_stroke(cr);
+
+    cairo_destroy(cr);
+    cairo_surface_flush(cs);
+    cairo_surface_destroy(cs);
+    return pixels;
+}
+
 void App::drawFrame(MonitorFrame& f, int64_t steady, int64_t wall) {
+    if (!f.frame_ready || f.art.empty()) return;
+    if (steady - f.last_draw_steady < kFrameMs) return;
+    const int w = f.monitor_width;
+    const int h = f.monitor_height;
     const double elapsed = std::max<double>(0.0, static_cast<double>(steady - f.fade_start_steady));
     const double remaining = static_cast<double>(f.active_until_wall - wall);
     double fade = 1.0;
@@ -1457,78 +1566,50 @@ void App::drawFrame(MonitorFrame& f, int64_t steady, int64_t wall) {
     if (remaining < kFrameFadeOutMs) fade *= easeOutCubic(clamp01(remaining / kFrameFadeOutMs));
     if (fade <= 0.0) return;
 
-    const double pulse = 0.5 + 0.5 * std::sin(2.0 * M_PI * (elapsed / kFramePulsePeriodMs));
+    const double pulse = 0.5 - 0.5 * std::cos(2.0 * M_PI * (elapsed / kFramePulsePeriodMs));
     const double dt = std::max<double>(0.0, static_cast<double>(steady - f.activity_steady));
     const double boost = std::exp(-dt / kFrameBoostMs);
-    const double brightness = clamp01(fade * (0.74 + 0.16 * pulse + 0.22 * boost));
-    if (brightness <= 0.002) return;
+    const double presence = clamp01(fade * (0.80 + 0.08 * pulse + 0.24 * boost));
+    if (presence <= 0.002) return;
+    f.last_draw_steady = steady;
+    const float scale = static_cast<float>(presence);
 
-    for (auto& s : f.strips) {
-        if (!s.configured || !s.surface) continue;
-        const int w = s.width;
-        const int h = s.height;
-        if (w <= 0 || h <= 0 || s.buffer.busy) continue;
-        if (!ensureBuffer(s.buffer, w, h)) continue;
+    // Арт отрисован один раз в полном разрешении, поэтому каждый кадр
+    // анимации — это только масштабирование альфы и копирование четырёх
+    // узких полос и четырёх углов (в 16 раз меньше пикселей, чем весь экран).
+    bool armed = false;
+    for (auto& p : f.pieces) {
+        if (!p.configured || !p.surface || p.buffer.busy) continue;
+        const int pw = p.width;
+        const int ph = p.height;
+        if (pw <= 0 || ph <= 0) continue;
+        if (!ensureBuffer(p.buffer, pw, ph)) continue;
 
-        auto* cs = cairo_image_surface_create_for_data(
-            static_cast<unsigned char*>(s.buffer.data), CAIRO_FORMAT_ARGB32, w, h, w * 4);
-        cairo_t* cr = cairo_create(cs);
-        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-        cairo_set_source_rgba(cr, 0, 0, 0, 0);
-        cairo_paint(cr);
-        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
-
-        cairo_pattern_t* glow = nullptr;
-        switch (s.side) {
-            case FrameSide::Top: glow = cairo_pattern_create_linear(0, 0, 0, h); break;
-            case FrameSide::Bottom: glow = cairo_pattern_create_linear(0, h, 0, 0); break;
-            case FrameSide::Left: glow = cairo_pattern_create_linear(0, 0, w, 0); break;
-            case FrameSide::Right: glow = cairo_pattern_create_linear(w, 0, 0, 0); break;
+        auto* dst = static_cast<uint8_t*>(p.buffer.data);
+        for (int row = 0; row < ph; ++row) {
+            const uint8_t* src = f.art.data() +
+                (static_cast<size_t>(p.gy + row) * w + p.gx) * 4;
+            uint8_t* d = dst + static_cast<size_t>(row) * pw * 4;
+            const int count = pw * 4;
+            for (int i = 0; i < count; ++i) {
+                int v = static_cast<int>(src[i] * scale + 0.5f);
+                d[i] = static_cast<uint8_t>(v > 255 ? 255 : v);
+            }
         }
-        const double b = brightness;
-        cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.541, 0.706, 0.973, 0.48 * b);
-        cairo_pattern_add_color_stop_rgba(glow, 0.08, 0.541, 0.706, 0.973, 0.25 * b);
-        cairo_pattern_add_color_stop_rgba(glow, 0.30, 0.541, 0.706, 0.973, 0.09 * b);
-        cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.541, 0.706, 0.973, 0.0);
-        cairo_set_source(cr, glow);
-        cairo_paint(cr);
-        cairo_pattern_destroy(glow);
-
-        auto edge = [&](double x, double y, double bw, double bh, double r, double g, double bl,
-                        double a) {
-            cairo_rectangle(cr, x, y, bw, bh);
-            cairo_set_source_rgba(cr, r, g, bl, a * b);
-            cairo_fill(cr);
-        };
-        switch (s.side) {
-            case FrameSide::Top:
-                edge(0, 0, w, 2.0, 0.541, 0.706, 0.973, 0.95);
-                edge(0, 0, w, 1.0, 0.88, 0.93, 1.0, 0.55);
-                break;
-            case FrameSide::Bottom:
-                edge(0, h - 2.0, w, 2.0, 0.541, 0.706, 0.973, 0.95);
-                edge(0, h - 1.0, w, 1.0, 0.88, 0.93, 1.0, 0.55);
-                break;
-            case FrameSide::Left:
-                edge(0, 0, 2.0, h, 0.541, 0.706, 0.973, 0.95);
-                edge(0, 0, 1.0, h, 0.88, 0.93, 1.0, 0.55);
-                break;
-            case FrameSide::Right:
-                edge(w - 2.0, 0, 2.0, h, 0.541, 0.706, 0.973, 0.95);
-                edge(w - 1.0, 0, 1.0, h, 0.88, 0.93, 1.0, 0.55);
-                break;
+        p.buffer.busy = true;
+        wl_surface_attach(p.surface, p.buffer.buffer, 0, 0);
+        wl_surface_damage(p.surface, 0, 0, pw, ph);
+        if (!armed && !f.frame_cb) {
+            // Синхронизация с vblank композитора: без frame-callback
+            // Hyprland отпускает shm-буфер сразу, и цикл перерисовки
+            // крутится на полной скорости CPU вместо 60 fps.
+            f.frame_cb = wl_surface_frame(p.surface);
+            wl_callback_add_listener(f.frame_cb, &kFramePulseListener, &f);
+            armed = true;
         }
-
-        cairo_destroy(cr);
-        cairo_surface_flush(cs);
-        cairo_surface_destroy(cs);
-
-        s.buffer.busy = true;
-        wl_surface_attach(s.surface, s.buffer.buffer, 0, 0);
-        wl_surface_damage(s.surface, 0, 0, w, h);
-        wl_surface_commit(s.surface);
+        wl_surface_commit(p.surface);
     }
+    if (armed) f.frame_ready = false;
 }
 
 void App::tick() {
@@ -1571,7 +1652,10 @@ void App::tick() {
             destroyHalo(h);
             continue;
         }
-        if (h->configured) drawHalo(*h, elapsed);
+        if (h->configured && steady - h->last_draw_steady >= kFrameMs) {
+            h->last_draw_steady = steady;
+            drawHalo(*h, elapsed);
+        }
         ++i;
     }
 }

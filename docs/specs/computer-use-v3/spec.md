@@ -64,9 +64,13 @@ Go-пакет `internal/overlay` в state-файл с TTL.
   (тёмная капсула, рамка, тень, акцентная пульсирующая точка, Pango-текст
   «Computer Use — agent is controlling the PC», fade/slide 180 мс); халло — отдельные
   маленькие поверхности в точках действий (2 расходящихся кольца, ~500 мс) на
-  нужном `wl_output` (через `xdg-output` name/logical size); рамка фокуса — 4 полосы
-  по краям активного монитора (`computer-use-overlay-frame`, свечение #8AB4F8,
-  вспышка на новом `seq`, fade-in 220 мс / fade-out 320 мс); в idle процесс не
+  нужном `wl_output` (через `xdg-output` name/logical size); рамка фокуса —
+  скруглённая авроровая кромка (inset 10 px, radius 24 px, градиент голубой →
+  лаванда → мята, многослойное свечение) на активном мониторе
+  (`computer-use-overlay-frame`: 4 угла 40×40 + 4 полосы 24 px, без швов,
+  `exclusive_zone=-1`); 8-фрагментный рендер кэширует арт и масштабирует альфу,
+  анимация ждёт vblank через frame-callback (fade-in 240 мс / fade-out 360 мс,
+  пульс 4.2 с, вспышка на новом `seq`); в idle процесс не
   рисует и спит на poll Wayland/inotify; при недоступном Wayland завершается с
   понятной ошибкой, systemd перезапускает.
   check: `nix-build ./overlay` (exit 0); live-запуск на `:0` + скриншоты `:0`,
