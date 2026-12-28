@@ -47,7 +47,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.4.3";
+constexpr const char* kVersion = "0.4.4";
 constexpr const char* kBannerText = "Computer Use — agent is controlling the PC";
 constexpr const char* kBannerNamespace = "computer-use-overlay";
 constexpr const char* kHaloNamespace = "computer-use-overlay-halo";
