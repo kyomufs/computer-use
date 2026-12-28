@@ -213,7 +213,7 @@ func TestSemanticEnv(t *testing.T) {
 		if queried {
 			t.Fatal("query called without agent-desktop")
 		}
-		if !strings.Contains(ae.Hint, "agent-core profile sync") {
+		if !strings.Contains(ae.Hint, "agent-desktop") {
 			t.Fatalf("hint lacks install step: %q", ae.Hint)
 		}
 	})

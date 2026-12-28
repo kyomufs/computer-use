@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Обёртка спайка: даёт пакеты из nixpkgs, закреплённого во flake nixos-config,
+# Обёртка спайка: даёт пакеты из nixpkgs, закреплённого во flake NIXOS_FLAKE,
 # и запускает scripts/spike-99.sh. Ничего не ставит в систему.
 set -euo pipefail
 
-FLAKE="path:/home/kyomufs/.config/nixos-config"
+FLAKE="${NIXOS_FLAKE:?set NIXOS_FLAKE to a NixOS flake path or URL}"
 LEGACY='p = f.inputs.nixpkgs.legacyPackages.x86_64-linux; in'
 
 EXPR="let f = builtins.getFlake \"$FLAKE\"; $LEGACY [ p.xorgserver p.xorg.xdpyinfo p.openbox p.at-spi2-core p.ydotool p.imagemagick p.xterm p.zenity p.wmctrl p.xdotool p.dbus p.procps ]"

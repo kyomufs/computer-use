@@ -6,7 +6,7 @@ import (
 )
 
 func TestParseWmctrlList(t *testing.T) {
-	out := []byte("0x00e0000c  0 9592   719  412  484  316  xterm.CUProbe         asusfx506hc CUProbe Window\n")
+	out := []byte("0x00e0000c  0 9592   719  412  484  316  xterm.CUProbe         desktop-host CUProbe Window\n")
 	wins := parseWmctrlList(out)
 	if len(wins) != 1 {
 		t.Fatalf("want 1 window, got %d", len(wins))

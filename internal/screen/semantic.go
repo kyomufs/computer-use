@@ -116,7 +116,7 @@ func (s *semanticSession) env() ([]string, error) {
 	if _, err := lookup("agent-desktop"); err != nil {
 		return nil, a11yErrorf(codeA11yUnavailable,
 			"agent-desktop не найден в PATH",
-			"установи agent-desktop (agent-core profile sync) или "+s.hint)
+			"установи agent-desktop и добавь его в PATH или "+s.hint)
 	}
 	addr := s.override
 	if addr == "" {

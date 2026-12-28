@@ -12,8 +12,8 @@ scope_paths: internal/record/**, internal/screen/**, internal/app/**, internal/o
 
 Агент умеет снимать скриншоты и делать OCR, но не может записать видео
 действий на `:99` или на реальном экране пользователя `:0`. Пользователь
-просил добавить запись видео и обсудил план (m06608–m06614), затем сказал
-«давай» (m06615). Нужен аккуратный MVP: один MCP-инструмент `record`, фоновые
+просил добавить запись видео и обсудил план, затем сказал
+«давай». Нужен аккуратный MVP: один MCP-инструмент `record`, фоновые
 записи, авто-стоп по длительности, политика подтверждения для `:0`, аудит и
 постоянная плашка `REC` в существующем нативном оверлее.
 
@@ -149,7 +149,7 @@ scope_paths: internal/record/**, internal/screen/**, internal/app/**, internal/o
 - 2026-12-25 overlay 0.4.0: `cd overlay && nix-build` (exit 0) → `/nix/store/qjc8pl9dqjjm1ajmkmqmmk6b3xn2852f-computer-use-overlay-0.4.0`; live :0 при `recording.json active:true` слой `computer-use-overlay-rec` 158x56+1750+41, OCR `REC 00:01 · :0`; после stop слой исчезает; CPU после throttle 250 мс ~0.7–2%.
 - 2026-12-25 e2e-record (nix shell `xwd wf-recorder`): :99 manual h264 1.5s/12042B, :99 duration h264 2s/12442B, :0 manual h264 3.8s/536228B + REC OCR, :0 duration h264 1.93s/304493B, REC слой исчезает, ошибки RECORDING_ACTIVE/INVALID_ARGUMENT — exit 0.
 - 2026-12-25 финальные проверки: `test -z "$(gofmt -l .)"` ok, `go vet ./...` exit 0, `go test ./...` exit 0; `node --check` index/client ok, `bash -n scripts/*.sh` ok; MCP `tools/list` = 25; `e2e-99.sh` exit 0 (первый прогон дал транзиентный флейк type/key на :99, повтор зелёный — существующее поведение openbox/фокус не из v4), `e2e-user.sh` exit 0 (overlay click/scroll/read, lease/batch/S4/S5/S6 зелёные), `e2e-ocr.sh` exit 0, `e2e-record.sh` exit 0.
-- 2026-12-25 сборка/деплой: `cd overlay && nix-build` exit 0 → `/nix/store/qjc8pl9dqjjm1ajmkmqmmk6b3xn2852f-...-0.4.0`; повторный `nix-build --no-out-link` exit 0 → `/nix/store/cq9gcwqri0fhva2kxrycq805bacfxa1p-...` (бинарники идентичны по sha256 `e530da37...`), `overlay/result` обновлён; `nixfmt` модуля ok; `nixos-rebuild build --flake .#asusfx506hc` exit 0 → `/nix/store/ygpnn41wkjy0dagcm1sxwsavl2zmkm55-nixos-system-asusfx506hc-26.11.20261130.8ffbc60`; `git commit 1a7c586`, tag `v0.4.0` в origin; `~/.agent` commit `4d45dc5`: manifest `v0.4.0`, pin `1a7c586e...::path:dsh-plugin`, ToolMap `Screen recording (MP4)` и комментарий 25 тулов; `agent-core sync` exit 0 → `~/.agent/tools/computer-use/v0.4.0/bin/computer-used`; `agent-core profile sync --force` exit 0 → установлен `dsh-computer-use 0.4.0`; `agent-core plan` exit 0 («изменений нет»); `agent-core profile status` exit 0; `agent-core doctor`: `mcp-computer-use 25 ok`; `CU_E2E_BIN=~/.agent/bin/computer-used CU_E2E_NO_BUILD=1 nix shell nixpkgs#xwd nixpkgs#wf-recorder -c ./scripts/e2e-record.sh` exit 0; overlay service перезапущен на новый store path, `agent-screen/ydotoold/computer-use-overlay` active. DSH (`agent-core.service`) не перезапускал — нужен рестарт с согласия пользователя; `nixos-rebuild switch` — за пользователем.
+- 2026-12-25 сборка/деплой: `cd overlay && nix-build` exit 0 → `/nix/store/qjc8pl9dqjjm1ajmkmqmmk6b3xn2852f-...-0.4.0`; повторный `nix-build --no-out-link` exit 0 → `/nix/store/cq9gcwqri0fhva2kxrycq805bacfxa1p-...` (бинарники идентичны по sha256 `e530da37...`), `overlay/result` обновлён; `nixfmt` модуля ok; `nixos-rebuild build --flake .#desktop-host` exit 0 → `/nix/store/ygpnn41wkjy0dagcm1sxwsavl2zmkm55-nixos-system-desktop-host-26.11.20261130.8ffbc60`; `git commit 1a7c586`, tag `v0.4.0` в origin; `~/.agent` commit `4d45dc5`: manifest `v0.4.0`, pin `1a7c586e...::path:dsh-plugin`, ToolMap `Screen recording (MP4)` и комментарий 25 тулов; `agent-core sync` exit 0 → `~/.agent/tools/computer-use/v0.4.0/bin/computer-used`; `agent-core profile sync --force` exit 0 → установлен `dsh-computer-use 0.4.0`; `agent-core plan` exit 0 («изменений нет»); `agent-core profile status` exit 0; `agent-core doctor`: `mcp-computer-use 25 ok`; `CU_E2E_BIN=~/.agent/bin/computer-used CU_E2E_NO_BUILD=1 nix shell nixpkgs#xwd nixpkgs#wf-recorder -c ./scripts/e2e-record.sh` exit 0; overlay service перезапущен на новый store path, `agent-screen/ydotoold/computer-use-overlay` active. DSH (`agent-core.service`) не перезапускал — нужен рестарт с согласия пользователя; `nixos-rebuild switch` — за пользователем.
 
 ## Fix v0.4.1 (2026-12-25): OCR и окна для текстовых моделей
 
@@ -257,7 +257,7 @@ CLI) не менялся.
 - Деплой v0.4.3 (2026-12-25): коммит `58a316d`, аннотированный tag `v0.4.3`
   (SSH-подпись) в `origin`; `~/.agent`: manifest `v0.4.3`, шаблон профиля
   pin `58a316d…::path:dsh-plugin`; `agent-core sync` exit 0 (установлен
-  `/home/kyomufs/.agent/tools/computer-use/v0.4.3/bin/computer-used`,
+  `~/.agent/tools/computer-use/v0.4.3/bin/computer-used`,
   `render` без изменений), `profile sync --force` exit 0
   (`dsh-computer-use 0.4.3`), `plan`/`profile status`/`status` exit 0,
   `doctor --only mcp-computer-use` → `25 ok`, `bin/computer-used version`

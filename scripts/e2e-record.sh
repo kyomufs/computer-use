@@ -16,7 +16,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 call() { "$BIN" call "$@"; }
 
 for cmd in xwd ffmpeg ffprobe wf-recorder grim timeout hyprctl tesseract; do
-  command -v "$cmd" >/dev/null 2>&1 || fail "нет команды $cmd в PATH (nixos-config modules/apps/ai/computer-use.nix)"
+  command -v "$cmd" >/dev/null 2>&1 || fail "нет команды $cmd в PATH"
 done
 if command -v magick >/dev/null 2>&1; then IMG="magick"
 elif command -v convert >/dev/null 2>&1; then IMG="convert"

@@ -33,15 +33,15 @@ Computer-use tools (mcp__computer-use__*) take a required \`screen\` argument: \
 - Always follow the user: if they name :0 or :99, use that screen.
 - Coordinates in \`windows\`/input are logical compositor coordinates. \`windows\` reports \`workspace\`, \`on_active_workspace\`, \`on_screen\`, \`visible\` and \`occluded_by\`: a window on another workspace has \`on_screen:false\` and is not visible on screenshots of the current screen.
 - Reading the screen: prefer semantic AT-SPI tools (\`snapshot\`, \`find\`) first. When accessibility is missing or insufficient (canvas, image, Flutter, or exact text coordinates), call \`ocr\` with \`screen\` and **no \`window_id\`** — full-screen OCR reads all visible windows reliably. \`ocr\` is read-only and returns compact \`text\` plus flat \`lines[]\` with \`text\`, \`confidence\`, \`bbox_logical\` in global logical coordinates (pass \`detail:"full"\` only if nested blocks/words are truly needed); click the center of \`bbox_logical\` without \`window_id\`. Use \`ocr\` with \`window_id\` only for the focused window on the active workspace: on :99 it captures that window directly (on :0 it crops the screen), and \`occluded\`/\`occluded_by\` describe geometric overlap. To read a window that is hidden on another workspace, focus it or ask for its workspace first.
-- Seeing images: use the profile's vision tools (for example \`vision_describe\` from dsh-vision-router) on a screenshot \`path\` for visual understanding (layout, graphics, non-text cues); use \`readimage\` if your model natively sees images. Text and click coordinates are usually cheaper via \`ocr\`. If a vision call stalls or reports the vision backend unavailable, fall back to \`ocr\` instead of retrying it blindly.
-- \`window_screenshot\` / \`screenshot\` return a local PNG \`path\` plus \`source_rect_logical\`, \`image_px\`, \`monitor\`, \`scale\`, \`transform\`, \`occluded\`/\`occluded_by\` metadata. Open the PNG with a vision tool (e.g. \`vision_describe\`) or \`readimage\` (natively multimodal models) for visual content; use \`ocr\` when you need text and its \`bbox_logical\`.
+- Seeing images: use the profile's vision tools when available (for example \`vision_describe\` and \`vision_ocr\` from dsh-vision-lite) on a screenshot \`path\` for visual understanding (layout, graphics, non-text cues). Use \`vision_ocr\` (or this plugin's \`ocr\`) for text and click coordinates. If a vision call stalls or reports the vision backend unavailable, fall back to \`ocr\` instead of retrying it blindly.
+- \`window_screenshot\` / \`screenshot\` return a local PNG \`path\` plus \`source_rect_logical\`, \`image_px\`, \`monitor\`, \`scale\`, \`transform\`, \`occluded\`/\`occluded_by\` metadata. Open the PNG with a vision tool (\`vision_describe\`, or your model's native image input) for visual content; use \`vision_ocr\` or \`ocr\` when you need text and its \`bbox_logical\`.
 - Recording: when the user asks to record a screen or a demo, call \`record\` (\`action\`: \`start\`/\`stop\`/\`status\`). \`start\` needs \`screen\` (\`"agent"\` for :99, \`"user"\` for :0) and writes MP4 (H.264) to the returned \`path\` (or pass \`recording_id\` to \`stop\`); \`duration_sec\` 0 means until \`stop\` (max 600). On :99 the default is 10 fps via xwd+ffmpeg; on :0 it is 30 fps via wf-recorder and needs \`confirm: true\` — confirm only when the user asked to record their desktop. Optional \`fps\`, \`region\` \`{x,y,w,h}\`; \`monitor\` (name) and \`audio\` are user-only and \`monitor\` cannot be combined with \`region\`. While recording on :0 the overlay shows a red \`REC mm:ss\` pill; \`status\` lists active and recent recordings.
 - Pass \`window_id\` to \`click\`/\`drag\`/\`scroll\`/\`type\`/\`key\` to use window-relative coordinates; the server focuses the window and checks focus before input. Use \`focus_window\` with exactly one of \`window_id\`/\`title\`/\`app\`; \`displays\` lists monitors and \`capabilities\` reports what the screen supports.
 - Input on :0 needs \`confirm: true\` in confirm mode; never confirm user-screen actions the user did not ask for. For repeated related actions use \`grant_access\` (window or \`"*"\` session, action list, TTL), pass the returned \`lease_id\` instead of separate confirms, and \`revoke_access\` when done. Use \`batch\` for up to 50 sequential input/focus steps under one confirm or lease; it stops on the first error. \`read\` mode never allows input.`
 
 const COMMANDS = [
-  { name: 'computer-used', label: 'computer-used', group: 'Agent core', hint: 'build it in ~/projects/computer-use' },
-  { name: 'agent-desktop', label: 'agent-desktop', group: 'Agent core', hint: 'install it with agent-core sync' },
+  { name: 'computer-used', label: 'computer-used', group: 'Runtime', hint: 'put computer-used on PATH' },
+  { name: 'agent-desktop', label: 'agent-desktop', group: 'Runtime', hint: 'install agent-desktop on PATH' },
   { name: 'Xvfb', label: 'Xvfb', group: 'Agent screen' },
   { name: 'dbus-daemon', label: 'dbus-daemon', group: 'Agent screen' },
   { name: 'openbox', label: 'openbox', group: 'Agent screen' },
@@ -51,16 +51,16 @@ const COMMANDS = [
   { name: 'import', label: 'ImageMagick import', group: 'Agent screen' },
   { name: 'xterm', label: 'xterm', group: 'Agent screen' },
   { name: 'x11vnc', label: 'x11vnc', group: 'Mirror' },
-  { name: 'vncviewer', label: 'vncviewer (TigerVNC)', group: 'Mirror', hint: 'add pkgs.tigervnc to the computer-use NixOS module' },
+  { name: 'vncviewer', label: 'vncviewer (TigerVNC)', group: 'Mirror', hint: 'install TigerVNC or another VNC viewer' },
   { name: 'ydotool', label: 'ydotool', group: 'User desktop (:0)' },
   { name: 'ydotoold', label: 'ydotoold', group: 'User desktop (:0)' },
   { name: 'grim', label: 'grim', group: 'User desktop (:0)' },
   { name: 'hyprctl', label: 'hyprctl', group: 'User desktop (:0)' },
-  { name: 'tesseract', label: 'tesseract OCR (the ocr tool, eng+rus)', group: 'OCR', hint: 'add pkgs.tesseract and tesseractLanguages (eng, rus) to the computer-use NixOS module' },
-  { name: 'computer-use-overlay', label: 'computer-use-overlay (indicator on :0)', group: 'Overlay', hint: 'add pkgs.computer-use-overlay to the computer-use NixOS module' },
-  { name: 'ffmpeg', label: 'ffmpeg (record on :99)', group: 'Recording', hint: 'add pkgs.ffmpeg to the computer-use NixOS module' },
-  { name: 'xwd', label: 'xwd (screen capture for :99 recording)', group: 'Recording', hint: 'add pkgs.xwd to the computer-use NixOS module' },
-  { name: 'wf-recorder', label: 'wf-recorder (record on :0)', group: 'Recording', hint: 'add pkgs.wf-recorder to the computer-use NixOS module' },
+  { name: 'tesseract', label: 'tesseract OCR (the ocr tool, eng+rus)', group: 'OCR', hint: 'install tesseract with eng+rus language data' },
+  { name: 'computer-use-overlay', label: 'computer-use-overlay (indicator on :0)', group: 'Overlay', hint: 'install computer-use-overlay on PATH' },
+  { name: 'ffmpeg', label: 'ffmpeg (record on :99)', group: 'Recording', hint: 'install ffmpeg' },
+  { name: 'xwd', label: 'xwd (screen capture for :99 recording)', group: 'Recording', hint: 'install xwd (x11-apps)' },
+  { name: 'wf-recorder', label: 'wf-recorder (record on :0)', group: 'Recording', hint: 'install wf-recorder' },
   { name: 'timeout', label: 'timeout (duration_sec for :0 recording)', group: 'Recording' },
 ]
 

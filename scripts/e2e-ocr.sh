@@ -16,10 +16,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 call() { "$BIN" call "$@"; }
 
 if ! command -v tesseract >/dev/null 2>&1; then
-  fail "tesseract не найден в PATH (нужен пакет tesseract с языками eng+rus: nixos-config modules/apps/ai/computer-use.nix)"
+  fail "tesseract не найден в PATH (нужен tesseract с языками eng+rus)"
 fi
 if ! tesseract --list-langs 2>/dev/null | grep -qx 'eng'; then
-  fail "у tesseract нет языковых данных eng (tesseractLanguages eng+rus в nixos-config)"
+  fail "у tesseract нет языковых данных eng (установи tesseract с eng+rus)"
 fi
 if ! tesseract --list-langs 2>/dev/null | grep -qx 'rus'; then
   echo "WARN: у tesseract нет русских данных (rus); проверка пойдёт на eng+rus, но кириллица может не распознаться" >&2

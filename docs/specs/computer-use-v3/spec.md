@@ -85,7 +85,7 @@ Go-пакет `internal/overlay` в state-файл с TTL.
   `v0.3.0` с overlay binary и новым pinned SHA плагина; e2e `:99`/`:0` зелёные;
   проверка в живом DSH после перезапуска.
   check: `go vet ./... && go test ./... && test -z "$(gofmt -l .)"`; `./scripts/e2e-99.sh`;
-  `./scripts/e2e-user.sh`; `nixos-rebuild build --flake .#asusfx506hc`; live e2e.
+  `./scripts/e2e-user.sh`; `nixos-rebuild build --flake .#desktop-host`; live e2e.
 
 ## Plan
 
@@ -99,9 +99,9 @@ Go-пакет `internal/overlay` в state-файл с TTL.
 
 ## Decisions
 
-- **OCR только Tesseract** — выбор пользователя (m05399): системный бинарь, eng+rus,
+- **OCR только Tesseract** — выбор пользователя: системный бинарь, eng+rus,
   без Python/ML-рантайма; RapidOCR/Paddle/Surya вне объёма.
-- **Оверлей без Quickshell** — выбор пользователя (m05470, m05479): C++20 +
+- **Оверлей без Quickshell** — выбор пользователя (ранее, ранее): C++20 +
   Cairo/Pango + прямой Wayland layer-shell; один маленький бинарь, системные
   библиотеки; отрисовка в `wl_shm`, никакого Qt/GTK/JS.
 - **События через state-файл с TTL, а не IPC** — оверлей не зависит от жизни

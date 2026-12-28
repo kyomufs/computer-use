@@ -123,7 +123,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
   README/COMMANDS синхронизированы; nix-модуль собирается с новыми пакетами.
   check: `go vet ./... && go test ./... && test -z "$(gofmt -l .)"` (exit 0);
   `./scripts/e2e-99.sh` (exit 0); в nixos-config `./tools/ch/ch` и
-  `nixos-rebuild build --flake .#asusfx506hc` (exit 0).
+  `nixos-rebuild build --flake .#desktop-host` (exit 0).
 
 ## Plan
 
@@ -212,7 +212,7 @@ scope_paths: internal/**, cmd/**, scripts/**, dsh-plugin/**, docs/**, README.md
 | What | Evidence |
 | --- | --- |
 | План v2 записан в `docs/specs/computer-use-v2/spec.md`; код v1 не изменялся | `git status --short` (новый файл spec) |
-| План пересмотрен по решению пользователя (m03407): OCR исключён, фолбэк — screenshot → vision/modlens → window-relative click | `git status --short` → только `?? docs/specs/` (код v1 не изменялся) |
+| План пересмотрен по решению пользователя: OCR исключён, фолбэк — screenshot → vision/modlens → window-relative click | `git status --short` → только `?? docs/specs/` (код v1 не изменялся) |
 | S1: расширены модели `Rect/Display/Window`/`Capabilities`, добавлены `Displays()`/`Capabilities()` и парсеры `wmctrl`/`xdpyinfo`/`hyprctl`; `windows` отдаёт geometry/display/scale/transform/visible/minimized/focus/z_hint/occluded_by; добавлены тулы `displays` и `capabilities` (всего 18) | `gofmt -w ...`, `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; CLI-пробы `displays`/`capabilities`/`windows user`/`windows agent` exit 0 |
 | S1 e2e на `:99`: запущен xterm-зонд, окно найдено с `display_id=0, monitor=screen0, scale=1, on_screen=true, visible=true, minimized=false, pid=10436, z_hint=0, z_source=wmctrl_order`, geometry 484x316 в точке 102,144; зонд завершён | `go run ./cmd/computer-used call launch ...` exit 0; `go run ./cmd/computer-used call windows '{"screen":"agent"}'` exit 0; `kill 10436` |
 | S2: `ScreenshotOptions`/`ScreenshotMeta`, `internal/screen/coords.go` (scale/transform/несколько мониторов/отрицательные x), Go-кроп PNG, `window_screenshot` + расширенный `screenshot` с `path`/`coordinate_space`/`source_rect_logical`/`image_px`/`monitor`/`scale`/`transform`/`occluded`; ошибки `INVALID_ARGUMENT`/`REGION_OUT_OF_BOUNDS`/`WINDOW_NOT_FOUND`; всего 19 тулов | `go test ./...` exit 0, `go vet ./...` exit 0, `test -z "$(gofmt -l .)"` exit 0; `./scripts/e2e-99.sh` exit 0: window 484x316, region 484x316, display+region 200x100, full 1920x1080, PNG-размеры совпали с метаданными; `window_screenshot` на `:0` (окно code 1880x1021, `occluded:true`, `occluded_by:["0x643e43fad760"]`) exit 0 |
