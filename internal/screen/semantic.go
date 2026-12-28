@@ -18,7 +18,7 @@ const (
 
 const (
 	semanticHintAgent = "проверь, что agent-screen и AT-SPI-шина :99 отвечают; если окно не отвечает, используй screenshot/window_screenshot и vision"
-	semanticHintUser  = "используй window_screenshot или screenshot (path → vision/modlens) и window-relative click/drag/type; OCR не нужен"
+	semanticHintUser  = "используй window_screenshot или screenshot (path → vision) и window-relative click/drag/type; OCR не нужен"
 )
 
 // A11yError — структурированная ошибка семантического слоя. Error() отдаёт

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2E экрана агента :99 (без OCR: проверяет PNG-снимки и метаданные для vision/modlens).
+# E2E экрана агента :99 (без OCR: проверяет PNG-снимки и метаданные для vision-инструментов).
 # Запуск: ./scripts/e2e-99.sh (по умолчанию собирает bin/computer-used).
 set -euo pipefail
 

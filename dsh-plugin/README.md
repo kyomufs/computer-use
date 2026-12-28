@@ -5,8 +5,8 @@
 
 - Host: `systemPrompt.section` с правилом про `:99`/`:0`, логические координаты,
   `workspace`/`on_active_workspace` у `windows` и `window_id`-relative ввод,
-  `window_screenshot`/vision (`modlens_read_image` работает и с текстовой
-  моделью — свой vision-движок; `read_image` — для нативно мультимодальных),
+  `window_screenshot`/vision (`vision_describe` из dsh-vision-router работает
+  и с текстовой моделью; `readimage` — для нативно мультимодальных),
   `ocr` (сначала AT-SPI `snapshot`/`find`; полноэкранный compact `ocr` без
   `window_id`; `detail:"full"` для вложенных blocks/words; `window_id` —
   активное окно), `record` (MP4 H.264: `:99` xwd+ffmpeg, `:0` wf-recorder с `confirm:true`,
@@ -25,8 +25,8 @@
   `conversation.input.right` рядом с выбором модели. Данные — конфиг-форма
   (`form.set('enabled', next)`), статус — `GET /computer-use/status`.
 - Версия `0.4.3`: контракт с 25 инструментами (`ocr`, `record`), компактный
-  OCR, workspace-фильтр окон, исправленный промпт (ModLens даёт зрение
-  текстовым моделям; `ocr` — для текста и координат); синхронизированная
+  OCR, workspace-фильтр окон, исправленный промпт (vision-инструменты
+  профиля; `ocr` — для текста и координат); синхронизированная
   версия CLI/MCP/плагина, точный темп записи `:99` и устойчивый курсор `:0`.
 - Установка и нюансы (двойное объявление записи, `hmr.executing.exit`,
   `tigervnc`) описаны в корневом `README.md`, раздел «Плагин для DSH».

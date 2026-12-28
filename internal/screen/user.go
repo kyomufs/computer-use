@@ -477,7 +477,7 @@ func (u *User) semantics() *semanticSession {
 
 // Semantics on :0 use the user's own AT-SPI session; when an app does not
 // expose a tree, callers get structured A11Y_UNAVAILABLE/A11Y_TIMEOUT errors
-// and should fall back to window_screenshot + vision/modlens.
+// and should fall back to window_screenshot + vision tools.
 func (u *User) Snapshot(app string) (any, error) {
 	return u.semantics().snapshot(app)
 }

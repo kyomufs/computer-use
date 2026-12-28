@@ -465,7 +465,7 @@ func (a *App) baseTools() []Tool {
 	return []Tool{
 		{
 			Name:        "screenshot",
-			Description: "Снимок экрана (PNG) + JSON-метаданные: path (локальный PNG для vision/modlens), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o.",
+			Description: "Снимок экрана (PNG) + JSON-метаданные: path (локальный PNG для vision-инструментов), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
@@ -494,7 +494,7 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "window_screenshot",
-			Description: "Снимок конкретного окна (PNG) + JSON-метаданные (path, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Результат path пригоден для vision/modlens.",
+			Description: "Снимок конкретного окна (PNG) + JSON-метаданные (path, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Результат path пригоден для vision-инструментов.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows"},

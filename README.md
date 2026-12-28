@@ -44,8 +44,8 @@ MCP-сервер для агента: собственный экран `:99` (X
 Ошибки: `OCR_UNAVAILABLE` (нет `tesseract`), `OCR_FAILED`, `INVALID_ARGUMENT`.
 Клик по тексту — центр `bbox_logical` (без `window_id`; для window-relative
 ввода вычти начало окна). Для картинок и сложной вёрстки используй
-`modlens_read_image` (ModLens даёт зрение даже текстовой модели) или
-`read_image` для нативно мультимодальных моделей; `ocr` — для текста и его
+vision-инструменты профиля (`vision_describe` из dsh-vision-router) или
+`readimage` для нативно мультимодальных моделей; `ocr` — для текста и его
 координат. На `:0` `window_screenshot` возвращает только
 видимую часть окна, если оно частично за пределами монитора (например,
 scrolling-layout Hyprland); `source_rect_logical` показывает точное пересечение.
@@ -92,7 +92,7 @@ lease, останавливается на первой ошибке (`BATCH_STO
 компактная JSON-ошибка `A11Y_UNAVAILABLE` или `A11Y_TIMEOUT` с `reason`/`hint`
 (например, `snapshot` для `FlClash` без запущенного приложения отвечает
 `A11Y_UNAVAILABLE` за ~0.2 с). После такой ошибки агент переходит на
-`window_screenshot` → vision/modlens → `click` с `window_id`, либо `ocr` →
+`window_screenshot` → vision-инструменты → `click` с `window_id`, либо `ocr` →
 `click` по центру `bbox_logical`.
 
 На `:0` `launch` запускает программу через `systemd-run --user --collect` с
@@ -239,8 +239,8 @@ NIX_PATH=nixpkgs=flake:nixpkgs nix-build ./overlay --no-out-link
 - **Системный промпт**: секция с правилом «по умолчанию экран агента `:99`;
   `:0` — только для Wayland-native задач или по явной просьбе пользователя»,
   а также про логические координаты и `window_id`-relative ввод,
-  `window_screenshot` → `modlens_read_image` (работает и с текстовой моделью,
-  свой vision-движок) или `read_image` для нативно мультимодальных моделей;
+  `window_screenshot` → `vision_describe` (работает и с текстовой моделью через
+  dsh-vision-router) или `readimage` для нативно мультимодальных моделей;
   `ocr` (AT-SPI сначала, полноэкранный compact `ocr`, `detail:"full"` при
   необходимости, Tesseract для текста и точных `bbox_logical`), запись
   `record` (MP4, `confirm:true` на `:0`,
