@@ -19,18 +19,26 @@ type modelImageOptions struct {
 }
 
 func defaultModelImageOptions() modelImageOptions {
-	return modelImageOptions{format: "png", quality: 80}
+	return modelImageOptions{format: "jpeg", maxWidth: 1280, quality: 80}
 }
 
 func parseModelImageOptions(args map[string]any) (modelImageOptions, error) {
 	opts := defaultModelImageOptions()
-	switch strings.ToLower(strings.TrimSpace(str(args, "format"))) {
-	case "", "png":
-		opts.format = "png"
-	case "jpeg", "jpg":
-		opts.format = "jpeg"
-	default:
-		return opts, fmt.Errorf("%w: format: ожидается png|jpeg", screen.ErrInvalidArgument)
+	formatPresent := false
+	if _, present := args["format"]; present {
+		formatPresent = true
+		switch strings.ToLower(strings.TrimSpace(str(args, "format"))) {
+		case "", "png":
+			opts.format = "png"
+		case "jpeg", "jpg":
+			opts.format = "jpeg"
+		default:
+			return opts, fmt.Errorf("%w: format: ожидается png|jpeg", screen.ErrInvalidArgument)
+		}
+	}
+	if formatPresent && opts.format == "png" {
+		// Явный PNG без max_width сохраняет прежнее поведение: исходный размер.
+		opts.maxWidth = 0
 	}
 	if maxWidth, present, err := intArg(args, "max_width"); err != nil {
 		return opts, err
@@ -85,11 +93,11 @@ func screenshotImageResult(res screen.ScreenshotResult, opts modelImageOptions) 
 }
 
 func imageFormatProp() map[string]any {
-	return map[string]any{"type": "string", "enum": []string{"png", "jpeg"}, "description": "Формат кадра для модели: png (по умолчанию) или jpeg; файл в path остаётся исходным PNG"}
+	return map[string]any{"type": "string", "enum": []string{"png", "jpeg"}, "description": "Формат кадра для модели: jpeg (по умолчанию) или png; файл в path остаётся исходным PNG"}
 }
 
 func imageMaxWidthProp() map[string]any {
-	return map[string]any{"type": "integer", "minimum": 0, "maximum": 10000, "description": "Уменьшить кадр для модели до этой ширины (0 — оригинал; по умолчанию 0)"}
+	return map[string]any{"type": "integer", "minimum": 0, "maximum": 10000, "description": "Уменьшить кадр для модели до этой ширины (0 — оригинал; по умолчанию 1280 для JPEG, для явного PNG — 0)"}
 }
 
 func imageQualityProp() map[string]any {

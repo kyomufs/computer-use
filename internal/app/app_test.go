@@ -13,6 +13,12 @@ type fakeBackend struct {
 	shotOpts   screen.ScreenshotOptions
 	shotResult screen.ScreenshotResult
 	shotErr    error
+	shotCalls  int
+
+	snapshot      any
+	snapshotErr   error
+	snapshotApps  []string
+	snapshotCalls int
 
 	displays    []screen.Display
 	displaysErr error
@@ -54,6 +60,7 @@ type fakeDrag struct{ X1, Y1, X2, Y2 int }
 type fakeScroll struct{ DX, DY int }
 
 func (f *fakeBackend) Screenshot(opts screen.ScreenshotOptions) (screen.ScreenshotResult, error) {
+	f.shotCalls++
 	f.shotOpts = opts
 	return f.shotResult, f.shotErr
 }
@@ -103,7 +110,11 @@ func (f *fakeBackend) Key(combo string) error {
 	f.keyCalls = append(f.keyCalls, combo)
 	return f.keyErr
 }
-func (f *fakeBackend) Snapshot(app string) (any, error)               { return nil, nil }
+func (f *fakeBackend) Snapshot(app string) (any, error) {
+	f.snapshotCalls++
+	f.snapshotApps = append(f.snapshotApps, app)
+	return f.snapshot, f.snapshotErr
+}
 func (f *fakeBackend) Find(app, role, name, text string) (any, error) { return nil, nil }
 func (f *fakeBackend) ClickRef(ref string) error                      { return nil }
 func (f *fakeBackend) SetValue(ref, value string) error               { return nil }
@@ -176,7 +187,7 @@ func TestScreenshotToolReturnsMetadata(t *testing.T) {
 	}
 	a := newTestApp(&fake)
 	res, err := a.RunTool("screenshot", map[string]any{
-		"screen": "user", "window_id": "0xabc",
+		"screen": "user", "window_id": "0xabc", "format": "png", "max_width": 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +214,7 @@ func TestWindowScreenshotTool(t *testing.T) {
 		Meta: screen.ScreenshotMeta{Path: "/tmp/w.png", Screen: "agent", Kind: "window", CoordinateSpace: "logical", Scale: 1, WindowID: "0x1"},
 	}
 	a := newTestApp(&fake)
-	res, err := a.RunTool("window_screenshot", map[string]any{"screen": "agent", "window_id": "0x1"})
+	res, err := a.RunTool("window_screenshot", map[string]any{"screen": "agent", "window_id": "0x1", "format": "png", "max_width": 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,9 +238,11 @@ func TestScreenshotToolPropagatesErrors(t *testing.T) {
 	}
 	fake.shotErr = nil
 	if _, err := a.RunTool("screenshot", map[string]any{
-		"screen":  "user",
-		"region":  map[string]any{"x": float64(0), "y": float64(0), "w": float64(10), "h": float64(10)},
-		"display": float64(7),
+		"screen":    "user",
+		"region":    map[string]any{"x": float64(0), "y": float64(0), "w": float64(10), "h": float64(10)},
+		"display":   float64(7),
+		"format":    "png",
+		"max_width": 0,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -244,10 +257,10 @@ func TestToolRegistryS2(t *testing.T) {
 	for _, name := range a.ToolNames() {
 		names[name] = true
 	}
-	if len(names) != 25 {
-		t.Fatalf("want 25 tools, got %d", len(names))
+	if len(names) != 26 {
+		t.Fatalf("want 26 tools, got %d", len(names))
 	}
-	for _, want := range []string{"screenshot", "window_screenshot", "ocr", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch", "record"} {
+	for _, want := range []string{"screenshot", "window_screenshot", "observe", "ocr", "displays", "capabilities", "focus_window", "grant_access", "revoke_access", "batch", "record"} {
 		if !names[want] {
 			t.Fatalf("missing tool %q", want)
 		}

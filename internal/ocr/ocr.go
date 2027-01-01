@@ -199,10 +199,27 @@ func (o *OCR) RecognizeWith(ctx context.Context, meta screen.ScreenshotMeta, lan
 	if err != nil {
 		return Result{}, err
 	}
+	fastFallback := false
+	if opts.Fast && len(res.Blocks) == 0 && strings.TrimSpace(res.Text) == "" {
+		// На разреженных кадрах (одно окно на пустом фоне) Tesseract с psm 3
+		// иногда не находит ни одного слова на уменьшенной копии. Повторяем
+		// распознавание на полном PNG, чтобы не вернуть пустой экран.
+		fullRaw, fullErr := o.runTSV(runCtx, meta.Path, lang)
+		if fullErr == nil {
+			if fullRes, perr := ParseTSV(fullRaw, meta, lang); perr == nil && len(fullRes.Blocks) > 0 {
+				res = fullRes
+				fastFallback = true
+			}
+		}
+	}
 	if opts.Fast {
 		res.Path = meta.Path
 		res.ImagePx = meta.ImagePx
-		res.Warnings = append(res.Warnings, "ocr.fast: изображение уменьшено в 2 раза")
+		if fastFallback {
+			res.Warnings = append(res.Warnings, "ocr.fast: пустой результат на уменьшенной копии, выполнен повтор на полном кадре")
+		} else {
+			res.Warnings = append(res.Warnings, "ocr.fast: изображение уменьшено в 2 раза")
+		}
 	}
 	if key != "" {
 		o.cachePut(key, res)

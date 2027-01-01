@@ -101,6 +101,15 @@ write-инструменты принимают `lease_id` вместо `confirm
 - На `:0` оверлей работает под Wayland через layer-shell; мониторы берутся из вывода Hyprland (например, `eDP-1` и `HDMI-A-1`).
 - `dsh-plugin` 0.2.0 → 0.3.0: `COMMANDS` + `tesseract`, `computer-use-overlay`; статус проверяет `computer-use-overlay.service` (6 проверок, 18 команд); `ROUTING_TEXT` — AT-SPI первым, `ocr` для канвасов/точных `bbox_logical`; ToolMap — строки `Computer-use (desktop)` и `Text on screens (OCR)`.
 
+### Fast path 0.4.6
+
+- 26 инструментов: добавлен read-only `observe` (`auto` → AT-SPI snapshot → быстрый compact OCR → JPEG; явные `a11y`/`ocr`/`screenshot`, `include_image`, `settle_ms`).
+- `screenshot`/`window_screenshot` по умолчанию отдают модели JPEG ≤1280px (`quality=80`); `path` остаётся исходным PNG, для точного PNG — `format:"png"` (без `max_width` сохраняет исходный размер) или `max_width:0`.
+- `ocr` `fast:true` уменьшает кадр в 2 раза; если уменьшенная копия не дала слов (psm 3 на разреженном кадре), сервер автоматически повторяет распознавание на полном PNG.
+- `click` принимает `target_text` (регистронезависимая подстрока в строках OCR, `match_index`, `fast` по умолчанию true); при быстром промахе повторяет поиск на полном кадре, затем кликает по центру bbox с обычной policy/audit.
+- На `:0` `MovePointer` сначала вызывает Hyprland Lua `hl.dsp.cursor.move`, проверяет `cursorpos` и откатывается на прежний ydotool-цикл при ошибке/промахе за 150 мс. На `:99` `xdotool type` использует `--delay 2` (`CU_TYPE_DELAY_MS=0..100`).
+- `batch.observe` (`kind: screenshot|ocr`, `settle_ms`) возвращает финальный кадр/OCR в том же вызове.
+
 ## Критерии готовности (проверяемые)
 
 1. `computer-used tools/list` → ≥12 инструментов, exit 0.

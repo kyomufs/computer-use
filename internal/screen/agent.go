@@ -307,8 +307,34 @@ func (a *Agent) Type(text string) error {
 	if text == "" {
 		return nil
 	}
-	_, err := run(a.baseEnv(), 30*time.Second, "xdotool", "type", "--delay", "12", "--", text)
+	args, err := agentTypeCommand(text)
+	if err != nil {
+		return err
+	}
+	_, err = run(a.baseEnv(), 30*time.Second, "xdotool", args...)
 	return err
+}
+
+// agentTypeDelayMS returns the xdotool inter-key delay: 2ms by default,
+// overridable via CU_TYPE_DELAY_MS in 0..100.
+func agentTypeDelayMS() (int, error) {
+	raw := strings.TrimSpace(os.Getenv("CU_TYPE_DELAY_MS"))
+	if raw == "" {
+		return 2, nil
+	}
+	delay, err := strconv.Atoi(raw)
+	if err != nil || delay < 0 || delay > 100 {
+		return 0, fmt.Errorf("%w: CU_TYPE_DELAY_MS=%q: нужно целое 0..100", ErrInvalidArgument, raw)
+	}
+	return delay, nil
+}
+
+func agentTypeCommand(text string) ([]string, error) {
+	delay, err := agentTypeDelayMS()
+	if err != nil {
+		return nil, err
+	}
+	return []string{"type", "--delay", strconv.Itoa(delay), "--", text}, nil
 }
 
 func (a *Agent) Key(combo string) error {

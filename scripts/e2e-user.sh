@@ -284,7 +284,7 @@ echo "OK окно-зонд B: $WID_B ${WW_B}x${WH_B}+${WX_B}+${WY_B} pid=$PID_B"
 # --- window_screenshot: PNG + та же система координат ---
 call windows '{"screen":"user"}' >"$TMP/wins-pre-shot.json"
 call displays '{"screen":"user"}' >"$TMP/disps-pre-shot.json"
-call window_screenshot "{\"screen\":\"user\",\"window_id\":\"$WID_A\"}" >"$TMP/win-shot.json"
+call window_screenshot "{\"screen\":\"user\",\"window_id\":\"$WID_A\",\"format\":\"png\",\"max_width\":0}" >"$TMP/win-shot.json"
 python3 - "$TMP/win-shot.json" "$WID_A" "$TMP/wins-pre-shot.json" "$TMP/disps-pre-shot.json" <<'PY'
 import json, os, struct, sys
 meta = json.load(open(sys.argv[1]))

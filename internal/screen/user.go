@@ -319,9 +319,53 @@ func (u *User) cursorPos() (int, int, error) {
 // шагах масштаб близок к 1×, а обратная связь по фактической позиции гасит
 // остаточную ошибку. Без ограничения шага большие броски осциллируют.
 func (u *User) MovePointer(x, y int) error {
+	if err := tryHyprlandCursorMove(x, y, func() error { return u.hyprCursorDispatch(x, y) }, u.cursorPos, time.Sleep); err == nil {
+		return nil
+	}
 	return movePointer(x, y, u.cursorPos, func(sx, sy int) error {
 		return ydotool(u, "mousemove", "-x", strconv.Itoa(sx), "-y", strconv.Itoa(sy))
 	}, time.Sleep)
+}
+
+// hyprCursorDispatch двигает курсор абсолютной Lua-командой Hyprland.
+// Старый ydotool-цикл остаётся фолбэком: на части сборок диспетчер может
+// вернуть ok и не переместить курсор.
+func (u *User) hyprCursorDispatch(x, y int) error {
+	expr := fmt.Sprintf(`hl.dsp.cursor.move({ x = %d, y = %d })`, x, y)
+	out, err := run(u.env, 3*time.Second, "hyprctl", "dispatch", expr)
+	if err != nil {
+		return err
+	}
+	if got := strings.TrimSpace(string(out)); got != "ok" {
+		return fmt.Errorf("hyprctl dispatch cursor: %s", got)
+	}
+	return nil
+}
+
+// tryHyprlandCursorMove пробует быстрый абсолютный путь и убеждается по
+// фактической позиции курсора, что он сработал. Без подтверждения ok от
+// композитора не считается успехом.
+func tryHyprlandCursorMove(x, y int, dispatch func() error, cursor func() (int, int, error), sleep func(time.Duration)) error {
+	if err := dispatch(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(150 * time.Millisecond)
+	var cx, cy int
+	var lastErr error
+	for {
+		cx, cy, lastErr = cursor()
+		if lastErr == nil && absInt(x-cx) <= 1 && absInt(y-cy) <= 1 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		sleep(5 * time.Millisecond)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("hyprctl cursor: не удалось проверить позицию: %v", lastErr)
+	}
+	return fmt.Errorf("hyprctl cursor: курсор в (%d,%d), цель (%d,%d)", cx, cy, x, y)
 }
 
 // movePointer — замкнутый цикл с обратной связью по позиции курсора.

@@ -7,16 +7,16 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 ## Что умеет
 
-25 инструментов (`computer-used tools`):
+26 инструментов (`computer-used tools`):
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
-| `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп; для модели `format:jpeg`, `max_width`, `quality` | `grim -o` + PNG-кроп (окно/область/выход); те же параметры сжатия |
+| `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп; модели по умолчанию отдаётся JPEG ≤1280px (`format`, `max_width`, `quality`), `path` остаётся PNG | `grim -o` + PNG-кроп (окно/область/выход); те же параметры сжатия |
 | `windows` | `wmctrl` + `_NET_CLIENT_LIST_STACKING` + `xdotool getwindowgeometry`; `workspace`, `on_active_workspace`, `on_screen` | `hyprctl clients` (`z_source: focus_history`); те же поля |
 | `displays` / `capabilities` | `xdpyinfo` / JSON возможностей | `hyprctl monitors` / JSON возможностей |
 | `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
-| `click` / `drag` / `scroll` | `xdotool` | `ydotool` (шаги курсора с обратной связью) |
-| `type` / `key` | `xdotool` | `ydotool` (временно US-раскладка, затем возврат) |
+| `click` / `drag` / `scroll` | `xdotool` | `ydotool`; `click` сначала пробует абсолютный Hyprland Lua `cursor.move` с проверкой позиции, затем шаги с обратной связью |
+| `type` / `key` | `xdotool` (`type`: задержка 2 мс, `CU_TYPE_DELAY_MS` 0–100) | `ydotool` (временно US-раскладка, затем возврат) |
 | `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI `:99`) | `agent-desktop` (AT-SPI пользовательской сессии) |
 | `apps` | `agent-desktop list-apps` | `agent-desktop list-apps` (шина `:0`) |
 | `launch` | запуск с env `:99` | `systemd-run --user` в сессии `:0` (fallback `setsid`), `confirm:true` |
@@ -24,12 +24,18 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error; `observe` — финальный кадр/OCR в том же вызове | то же |
 | `wait_for`, `audit_tail` | оба | оба |
 | `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical`; `fast:true` (2× downscale), кэш по содержимому кадра | то же (`window_id`, `region`, `display`, `lang`, `detail`, `fast`) |
+| `observe` | один read-only вызов: `auto` → AT-SPI `snapshot` → быстрый compact OCR → JPEG; режимы `a11y`/`ocr`/`screenshot`, `include_image`, `settle_ms` | то же |
 | `record` | MP4 H.264: `xwd` → `ffmpeg`, по умолчанию 10 fps | `wf-recorder` (по умолчанию 30 fps, `confirm:true`), `monitor`/`region`/`audio`, REC-плашка |
 
-Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
-`image_px`, `monitor`, `scale`, `transform`, `occluded`, `occluded_by`). Для
-меньшего payload модели передай `format:"jpeg"`, `max_width` и `quality` — файл
-в `path` при этом остаётся исходным PNG для OCR. В `batch` можно добавить
+Скриншоты возвращают локальный `path` (исходный PNG), JPEG-кадр модели
+(≤1280px по умолчанию) и JSON-метаданные (`source_rect_logical`, `image_px`,
+`monitor`, `scale`, `transform`, `occluded`, `occluded_by`). Для точного PNG
+модели передай `format:"png"` и `max_width:0`; для другого размера/качества —
+`max_width` и `quality`. `observe` — один read-only вызов вместо цепочки
+снимок → AT-SPI → OCR: по умолчанию `auto` пробует `snapshot`, при
+`A11Y_UNAVAILABLE` делает быстрый compact OCR (`fast:true`), а если и OCR не
+удался — возвращает JPEG-кадр с `ocr_error`. `include_image:false` отключает
+картинку у успешных режимов; `settle_ms` ждёт перед снимком. В `batch` можно добавить
 `observe:{kind:"screenshot"|"ocr", settle_ms}`: после шагов сервер сам сделает
 финальный кадр (по умолчанию JPEG до 1280px) или OCR и вернёт его вместе с
 результатами действий, без отдельного round-trip. Для
@@ -47,8 +53,11 @@ MCP-сервер для агента: собственный экран `:99` (X
 `on_active_workspace`, `on_screen` и `visible`: окно с другого рабочего стола
 не попадает на скриншоты, а его `window_id` даёт `WINDOW_NOT_VISIBLE`.
 Ошибки: `OCR_UNAVAILABLE` (нет `tesseract`), `OCR_FAILED`, `INVALID_ARGUMENT`.
-Клик по тексту — центр `bbox_logical` (без `window_id`; для window-relative
-ввода вычти начало окна). Для картинок и сложной вёрстки используй
+Клик по тексту: `click` принимает `target_text` вместо `x,y` (регистр не
+важен, `match_index` для повторяющихся строк, `fast:true` по умолчанию) и сам
+находит строку по OCR, фокусирует окно и кликает по центру bbox; без
+совпадения — `TEXT_NOT_FOUND`. Для ручного клика — центр `bbox_logical`
+(без `window_id`; для window-relative ввода вычти начало окна). Для картинок и сложной вёрстки используй
 vision-инструменты профиля (`dsh-vision-lite`: `vision_describe`,
 `vision_ocr`) или нативный ввод изображения моделью; `ocr`
 или `vision_ocr` — для текста и его координат. Если vision-инструмент

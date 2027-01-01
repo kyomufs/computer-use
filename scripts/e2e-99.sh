@@ -122,7 +122,7 @@ PY
 )
 
 # --- window_screenshot: PNG = геометрия окна ---
-call window_screenshot "{\"screen\":\"agent\",\"window_id\":\"$WIN_ID\"}" >"$TMP/win.json"
+call window_screenshot "{\"screen\":\"agent\",\"window_id\":\"$WIN_ID\",\"format\":\"png\",\"max_width\":0}" >"$TMP/win.json"
 check_meta "$TMP/win.json" window "$WIN_W" "$WIN_H" "$MON_NAME" "$WIN_ID"
 read -r RX RY RW RH < <(python3 - "$TMP/win.json" <<'PY'
 import json, sys
@@ -133,7 +133,7 @@ PY
 [ "$RW" = "$WIN_W" ] && [ "$RH" = "$WIN_H" ] || fail "source_rect_logical окна не совпадает с windows"
 
 # --- screenshot(region): PNG = размер области ---
-call screenshot "{\"screen\":\"agent\",\"region\":{\"x\":$RX,\"y\":$RY,\"w\":$RW,\"h\":$RH}}" >"$TMP/region.json"
+call screenshot "{\"screen\":\"agent\",\"region\":{\"x\":$RX,\"y\":$RY,\"w\":$RW,\"h\":$RH},\"format\":\"png\",\"max_width\":0}" >"$TMP/region.json"
 check_meta "$TMP/region.json" region "$RW" "$RH" "$MON_NAME"
 python3 - "$TMP/region.json" "$RX" "$RY" "$RW" "$RH" <<'PY'
 import json, sys
@@ -144,7 +144,7 @@ print("OK source_rect_logical region:", want)
 PY
 
 # --- screenshot(display+region): выбранный выход ---
-call screenshot "{\"screen\":\"agent\",\"display\":0,\"region\":{\"x\":0,\"y\":0,\"w\":200,\"h\":100}}" >"$TMP/region-disp.json"
+call screenshot "{\"screen\":\"agent\",\"display\":0,\"region\":{\"x\":0,\"y\":0,\"w\":200,\"h\":100},\"format\":\"png\",\"max_width\":0}" >"$TMP/region-disp.json"
 check_meta "$TMP/region-disp.json" region 200 100 "$MON_NAME"
 python3 - "$TMP/region-disp.json" <<'PY'
 import json, sys
@@ -154,7 +154,7 @@ print("OK display+region: display_id=0")
 PY
 
 # --- screenshot полного экрана ---
-call screenshot '{"screen":"agent"}' >"$TMP/full.json"
+call screenshot '{"screen":"agent","format":"png","max_width":0}' >"$TMP/full.json"
 check_meta "$TMP/full.json" screen "$MON_W" "$MON_H" "$MON_NAME"
 
 # --- ошибки валидации/границ ---

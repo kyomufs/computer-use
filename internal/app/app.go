@@ -466,7 +466,7 @@ func (a *App) baseTools() []Tool {
 	return []Tool{
 		{
 			Name:        "screenshot",
-			Description: "Снимок экрана (PNG) + JSON-метаданные: path (локальный PNG для vision-инструментов), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o. Для модели можно запросить сжатие: format=jpeg|png, max_width (0=оригинал), quality 1..95; файл в path всегда остаётся исходным PNG для OCR.",
+			Description: "Снимок экрана + JSON-метаданные: path (исходный PNG на диске для vision/OCR), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Кадр для модели по умолчанию — JPEG ≤1280 px (quality 80, быстрее и легче для контекста); явно format=png (без max_width) или max_width=0 вернёт исходный PNG. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
@@ -499,9 +499,10 @@ func (a *App) baseTools() []Tool {
 				return screenshotImageResult(res, imgOpts)
 			},
 		},
+		a.observeTool(),
 		{
 			Name:        "window_screenshot",
-			Description: "Снимок конкретного окна (PNG) + JSON-метаданные (path, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Результат path пригоден для vision-инструментов. Для модели доступно сжатие: format=jpeg|png, max_width, quality; файл в path всегда исходный PNG.",
+			Description: "Снимок конкретного окна + JSON-метаданные (path — исходный PNG, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Кадр для модели по умолчанию — JPEG ≤1280 px; явно format=png (без max_width) или max_width=0 вернёт исходный PNG.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows"},
@@ -668,14 +669,18 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "click",
-			Description: "Клик мышью. Без window_id — глобальные логические координаты (x,y). С window_id — x,y относительно окна (0..w-1, 0..h-1): окно активируется и фокус проверяется перед вводом, иначе FOCUS_FAILED/FOCUS_MISMATCH; точка вне окна — OUT_OF_BOUNDS. button: left|right|middle.",
+			Description: "Клик мышью по координатам (x,y) ИЛИ по тексту (target_text): второй вариант делает свежий снимок, ищет подстроку без учёта регистра в OCR-строках (match_index — какое совпадение, с 0) и кликает в центр строки; при ненайденном тексте — TEXT_NOT_FOUND без клика. Без window_id координаты/цель глобальные; с window_id — относительно окна (0..w-1, 0..h-1), окно активируется и фокус проверяется перед вводом, иначе FOCUS_FAILED/FOCUS_MISMATCH; точка вне окна — OUT_OF_BOUNDS. button: left|right|middle.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows; x,y станут относительными"},
 				"x":         map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
-				"button":  map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}},
-				"confirm": confirmProp(),
-			}, "required": []string{"screen", "x", "y"}},
+				"target_text": map[string]any{"type": "string", "description": "Найти текст на свежем снимке и кликнуть в центр строки (вместо x,y)"},
+				"match_index": map[string]any{"type": "integer", "minimum": 0, "description": "Индекс совпадения target_text, начиная с 0 (по умолчанию 0)"},
+				"lang":        map[string]any{"type": "string", "description": "Языки Tesseract для target_text, по умолчанию rus+eng"},
+				"fast":        map[string]any{"type": "boolean", "description": "Быстрый OCR для target_text (по умолчанию true); для мелкого текста передай false"},
+				"button":      map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}},
+				"confirm":     confirmProp(),
+			}, "required": []string{"screen"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
 				scr := str(args, "screen")
@@ -689,6 +694,95 @@ func (a *App) baseTools() []Tool {
 				}
 				if btn != "left" && btn != "right" && btn != "middle" {
 					return Result{}, fmt.Errorf("%w: click: неизвестная кнопка %q", screen.ErrInvalidArgument, btn)
+				}
+				if targetText := strings.TrimSpace(str(args, "target_text")); targetText != "" {
+					if _, ok := args["x"]; ok {
+						return Result{}, fmt.Errorf("%w: target_text и x взаимоисключающие", screen.ErrInvalidArgument)
+					}
+					if _, ok := args["y"]; ok {
+						return Result{}, fmt.Errorf("%w: target_text и y взаимоисключающие", screen.ErrInvalidArgument)
+					}
+					lang := strings.TrimSpace(str(args, "lang"))
+					if lang == "" {
+						lang = ocr.DefaultLang
+					}
+					if err := ocr.ValidateLang(lang); err != nil {
+						return Result{}, err
+					}
+					fast, err := boolArgDefault(args, "fast", true)
+					if err != nil {
+						return Result{}, err
+					}
+					matchIndex, present, err := intArg(args, "match_index")
+					if err != nil {
+						return Result{}, err
+					}
+					if !present {
+						matchIndex = 0
+					}
+					shotOpts, err := screenshotOptions(args)
+					if err != nil {
+						return Result{}, err
+					}
+					unlock := a.lockInput(scr)
+					defer unlock()
+					win, err := inputWindow(b, args)
+					if err != nil {
+						return Result{}, err
+					}
+					if err := focusForInput(b, win); err != nil {
+						return Result{}, err
+					}
+					shot, err := b.Screenshot(shotOpts)
+					if err != nil {
+						return Result{}, err
+					}
+					engine := a.OCR
+					if engine == nil {
+						engine = ocr.New()
+					}
+					textRes, err := engine.RecognizeWith(context.Background(), shot.Meta, lang, ocr.Options{
+						Fast:     fast,
+						CachePNG: shot.PNG,
+					})
+					if err != nil {
+						return Result{}, err
+					}
+					textRes = textRes.Compact()
+					line, matched, err := findOCRTextLine(textRes.Lines, targetText, matchIndex)
+					if err != nil && fast && errors.Is(err, ErrTextNotFound) {
+						// Быстрый OCR мог пропустить мелкую строку; перед отказом
+						// проверяем полный кадр, чтобы не кликнуть мимо цели.
+						fullRes, fullErr := engine.RecognizeWith(context.Background(), shot.Meta, lang, ocr.Options{
+							Fast:     false,
+							CachePNG: shot.PNG,
+						})
+						if fullErr == nil {
+							if l, m, findErr := findOCRTextLine(fullRes.Compact().Lines, targetText, matchIndex); findErr == nil {
+								line, matched, err = l, m, nil
+							}
+						}
+					}
+					if err != nil {
+						return Result{}, err
+					}
+					gx, gy := line.BBox.X+line.BBox.W/2, line.BBox.Y+line.BBox.H/2
+					x, y := gx, gy
+					if win != nil {
+						x, y = gx-win.X, gy-win.Y
+					}
+					gx, gy, err = screen.GlobalPoint(win, x, y)
+					if err != nil {
+						return Result{}, err
+					}
+					if err := b.Click(gx, gy, btn); err != nil {
+						return Result{}, err
+					}
+					a.overlayHalo(scr, "click", gx, gy)
+					return Result{Text: "click: ok", Data: map[string]any{
+						"matched": matched, "match_index": matchIndex, "line": line.Text,
+						"x": gx, "y": gy, "bbox_logical": line.BBox,
+					}}, nil
 				}
 				x, y, err := requiredPoint(args, "x", "y")
 				if err != nil {
