@@ -108,10 +108,14 @@ func handle(a *app.App, req rpcRequest) rpcResponse {
 			content = append(content, map[string]any{"type": "text", "text": res.Text})
 		}
 		if len(res.Image) > 0 {
+			mimeType := res.MimeType
+			if mimeType == "" {
+				mimeType = "image/png"
+			}
 			content = append(content, map[string]any{
 				"type":     "image",
 				"data":     base64.StdEncoding.EncodeToString(res.Image),
-				"mimeType": "image/png",
+				"mimeType": mimeType,
 			})
 		}
 		resp.Result = map[string]any{"content": content, "isError": false}

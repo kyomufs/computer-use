@@ -94,7 +94,11 @@ func main() {
 			fmt.Println(res.Text)
 		}
 		if len(res.Image) > 0 {
-			path := fmt.Sprintf("%s/mcp-%d.png", os.TempDir(), os.Getpid())
+			ext := ".png"
+			if res.MimeType == "image/jpeg" {
+				ext = ".jpg"
+			}
+			path := fmt.Sprintf("%s/mcp-%d%s", os.TempDir(), os.Getpid(), ext)
 			if err := os.WriteFile(path, res.Image, 0o600); err != nil {
 				fmt.Fprintf(os.Stderr, "write image: %v\n", err)
 				os.Exit(1)

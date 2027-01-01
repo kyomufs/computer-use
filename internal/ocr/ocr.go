@@ -4,14 +4,18 @@ package ocr
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/kyomufs/computer-use/internal/imageutil"
 	"github.com/kyomufs/computer-use/internal/screen"
 )
 
@@ -109,6 +113,21 @@ type OCR struct {
 	Timeout time.Duration
 	// Bin — путь к tesseract; пусто — OCR_BIN или "tesseract" из PATH.
 	Bin string
+
+	mu         sync.Mutex
+	cache      map[string]Result
+	cacheOrder []string
+}
+
+const cacheLimit = 8
+
+// Options управляет ускорением распознавания.
+type Options struct {
+	// Fast уменьшает PNG в 2 раза перед Tesseract; bbox пересчитываются в
+	// исходные логические координаты.
+	Fast bool
+	// CachePNG — байты исходного PNG для ключа кэша. Если пусто, кэш не используется.
+	CachePNG []byte
 }
 
 // New возвращает OCR с таймаутом по умолчанию.
@@ -120,6 +139,11 @@ func New() *OCR {
 // Все bbox в результате переводятся из пикселей изображения в глобальные
 // логические координаты снимка (как в screenshot meta).
 func (o *OCR) Recognize(ctx context.Context, meta screen.ScreenshotMeta, lang string) (Result, error) {
+	return o.RecognizeWith(ctx, meta, lang, Options{})
+}
+
+// RecognizeWith — Recognize с ускорением и кэшем по содержимому кадра.
+func (o *OCR) RecognizeWith(ctx context.Context, meta screen.ScreenshotMeta, lang string, opts Options) (Result, error) {
 	if o == nil {
 		o = New()
 	}
@@ -136,13 +160,32 @@ func (o *OCR) Recognize(ctx context.Context, meta screen.ScreenshotMeta, lang st
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	key := ""
+	if len(opts.CachePNG) > 0 {
+		key = ocrCacheKey(opts.CachePNG, meta, lang, opts.Fast)
+		if cached, ok := o.cacheGet(key); ok {
+			cached.Path = meta.Path
+			return cached, nil
+		}
+	}
 	runCtx := ctx
 	var cancel context.CancelFunc
 	if o.Timeout > 0 {
 		runCtx, cancel = context.WithTimeout(ctx, o.Timeout)
 		defer cancel()
 	}
-	raw, err := o.runTSV(runCtx, meta.Path, lang)
+	runPath := meta.Path
+	resultMeta := meta
+	if opts.Fast {
+		fastPath, fastMeta, cleanup, ferr := prepareFastPNG(meta)
+		if ferr != nil {
+			return Result{}, ferr
+		}
+		defer cleanup()
+		runPath = fastPath
+		resultMeta = fastMeta
+	}
+	raw, err := o.runTSV(runCtx, runPath, lang)
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return Result{}, fmt.Errorf("%w: tesseract не уложился в таймаут %s", ErrFailed, o.Timeout)
@@ -152,7 +195,96 @@ func (o *OCR) Recognize(ctx context.Context, meta screen.ScreenshotMeta, lang st
 		}
 		return Result{}, err
 	}
-	return ParseTSV(raw, meta, lang)
+	res, err := ParseTSV(raw, resultMeta, lang)
+	if err != nil {
+		return Result{}, err
+	}
+	if opts.Fast {
+		res.Path = meta.Path
+		res.ImagePx = meta.ImagePx
+		res.Warnings = append(res.Warnings, "ocr.fast: изображение уменьшено в 2 раза")
+	}
+	if key != "" {
+		o.cachePut(key, res)
+	}
+	return res, nil
+}
+
+func ocrCacheKey(pngBytes []byte, meta screen.ScreenshotMeta, lang string, fast bool) string {
+	h := sha256.New()
+	_, _ = h.Write(pngBytes)
+	_, _ = fmt.Fprintf(h, "|%s|%t|%+v|%+v|%s|%s|%s|%s|%g|%t|%v",
+		lang, fast, meta.SourceRectLogical, meta.ImagePx, meta.Screen, meta.Kind,
+		meta.WindowID, meta.Monitor, meta.Scale, meta.Occluded, meta.OccludedBy)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func (o *OCR) cacheGet(key string) (Result, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cache == nil {
+		return Result{}, false
+	}
+	res, ok := o.cache[key]
+	return res, ok
+}
+
+func (o *OCR) cachePut(key string, res Result) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cache == nil {
+		o.cache = make(map[string]Result)
+	}
+	if _, exists := o.cache[key]; !exists {
+		if len(o.cacheOrder) >= cacheLimit {
+			oldest := o.cacheOrder[0]
+			o.cacheOrder = o.cacheOrder[1:]
+			delete(o.cache, oldest)
+		}
+		o.cacheOrder = append(o.cacheOrder, key)
+	}
+	o.cache[key] = res
+}
+
+// prepareFastPNG уменьшает исходный PNG в 2 раза во временный файл.
+func prepareFastPNG(meta screen.ScreenshotMeta) (string, screen.ScreenshotMeta, func(), error) {
+	f, err := os.Open(meta.Path)
+	if err != nil {
+		return "", meta, func() {}, fmt.Errorf("%w: открытие снимка: %v", ErrFailed, err)
+	}
+	img, err := png.Decode(f)
+	_ = f.Close()
+	if err != nil {
+		return "", meta, func() {}, fmt.Errorf("%w: декодирование PNG: %v", ErrFailed, err)
+	}
+	b := img.Bounds()
+	dstW, dstH := b.Dx()/2, b.Dy()/2
+	if dstW < 1 {
+		dstW = 1
+	}
+	if dstH < 1 {
+		dstH = 1
+	}
+	small := imageutil.Resize(img, dstW, dstH)
+	tmp, err := os.CreateTemp("", "computer-use-ocr-*.png")
+	if err != nil {
+		return "", meta, func() {}, fmt.Errorf("%w: временный файл OCR: %v", ErrFailed, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if err := png.Encode(tmp, small); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return "", meta, func() {}, fmt.Errorf("%w: кодирование уменьшенного PNG: %v", ErrFailed, err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return "", meta, func() {}, fmt.Errorf("%w: запись уменьшенного PNG: %v", ErrFailed, err)
+	}
+	fastMeta := meta
+	fastMeta.Path = tmpPath
+	fastMeta.ImagePx = screen.ImageSize{W: dstW, H: dstH}
+	return tmpPath, fastMeta, cleanup, nil
 }
 
 func (o *OCR) runTSV(ctx context.Context, path, lang string) ([]byte, error) {

@@ -89,9 +89,10 @@ func New() (*App, error) {
 
 // Result — результат инструмента.
 type Result struct {
-	Text  string
-	Image []byte // PNG, если есть
-	Data  any
+	Text     string
+	Image    []byte // PNG или JPEG, если есть
+	MimeType string // image/png по умолчанию, image/jpeg для сжатых кадров
+	Data     any
 }
 
 // Tool — описание MCP-инструмента.
@@ -465,7 +466,7 @@ func (a *App) baseTools() []Tool {
 	return []Tool{
 		{
 			Name:        "screenshot",
-			Description: "Снимок экрана (PNG) + JSON-метаданные: path (локальный PNG для vision-инструментов), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o.",
+			Description: "Снимок экрана (PNG) + JSON-метаданные: path (локальный PNG для vision-инструментов), coordinate_space (logical), source_rect_logical, image_px, monitor, scale, transform, occluded/occluded_by. Без параметров — весь экран; взаимоисключающие window_id или region{x,y,w,h} — конкретное окно/область; display — id монитора из displays (опционально, нужен для региона/окна на нужном выходе). На :0 снимается нужный выход grim -o. Для модели можно запросить сжатие: format=jpeg|png, max_width (0=оригинал), quality 1..95; файл в path всегда остаётся исходным PNG для OCR.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
@@ -473,7 +474,10 @@ func (a *App) baseTools() []Tool {
 					"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
 					"w": map[string]any{"type": "integer"}, "h": map[string]any{"type": "integer"},
 				}, "required": []string{"x", "y", "w", "h"}, "description": "Логический прямоугольник на экране"},
-				"display": map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
+				"display":   map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
+				"format":    imageFormatProp(),
+				"max_width": imageMaxWidthProp(),
+				"quality":   imageQualityProp(),
 			}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
@@ -484,20 +488,26 @@ func (a *App) baseTools() []Tool {
 				if err != nil {
 					return Result{}, err
 				}
+				imgOpts, err := parseModelImageOptions(args)
+				if err != nil {
+					return Result{}, err
+				}
 				res, err := b.Screenshot(opts)
 				if err != nil {
 					return Result{}, err
 				}
-				j, _ := json.MarshalIndent(res.Meta, "", "  ")
-				return Result{Text: string(j), Image: res.PNG, Data: res.Meta}, nil
+				return screenshotImageResult(res, imgOpts)
 			},
 		},
 		{
 			Name:        "window_screenshot",
-			Description: "Снимок конкретного окна (PNG) + JSON-метаданные (path, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Результат path пригоден для vision-инструментов.",
+			Description: "Снимок конкретного окна (PNG) + JSON-метаданные (path, source_rect_logical в логических координатах, image_px, monitor, scale, transform, occluded/occluded_by). Требует window_id из windows; на :0 снимает монитор окна через grim -o и обрезает. Результат path пригоден для vision-инструментов. Для модели доступно сжатие: format=jpeg|png, max_width, quality; файл в path всегда исходный PNG.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows"},
+				"format":    imageFormatProp(),
+				"max_width": imageMaxWidthProp(),
+				"quality":   imageQualityProp(),
 			}, "required": []string{"screen", "window_id"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
@@ -508,12 +518,15 @@ func (a *App) baseTools() []Tool {
 				if strings.TrimSpace(windowID) == "" {
 					return Result{}, fmt.Errorf("%w: window_id обязателен", screen.ErrInvalidArgument)
 				}
+				imgOpts, err := parseModelImageOptions(args)
+				if err != nil {
+					return Result{}, err
+				}
 				res, err := b.Screenshot(screen.ScreenshotOptions{WindowID: windowID})
 				if err != nil {
 					return Result{}, err
 				}
-				j, _ := json.MarshalIndent(res.Meta, "", "  ")
-				return Result{Text: string(j), Image: res.PNG, Data: res.Meta}, nil
+				return screenshotImageResult(res, imgOpts)
 			},
 		},
 		{
@@ -535,7 +548,7 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "ocr",
-			Description: "Распознать текст на снимке экрана через Tesseract (read-only, локально). Основной путь для текста: вызови ocr {screen} БЕЗ window_id — полноэкранный снимок читает все видимые окна. Если указан window_id, окно должно быть на активном рабочем столе; на :99 снимается само содержимое окна (без перекрывающих окон), occluded/occluded_by описывают геометрическое перекрытие. Возвращает JSON: text, lines[] (text, confidence, bbox_logical — глобальные логические координаты), source_rect_logical, image_px, path PNG; detail=compact (по умолчанию) без вложенных blocks/words, detail=full — полная структура blocks[].lines[].words[]. lang — языки Tesseract, по умолчанию rus+eng. Ошибки: OCR_UNAVAILABLE (нет tesseract), OCR_FAILED, INVALID_ARGUMENT. Сначала пробуй AT-SPI snapshot/find; OCR — для канвасов, Flutter, картинок и точных координат текста.",
+			Description: "Распознать текст на снимке экрана через Tesseract (read-only, локально). Основной путь для текста: вызови ocr {screen} БЕЗ window_id — полноэкранный снимок читает все видимые окна. Если указан window_id, окно должно быть на активном рабочем столе; на :99 снимается само содержимое окна (без перекрывающих окон), occluded/occluded_by описывают геометрическое перекрытие. Возвращает JSON: text, lines[] (text, confidence, bbox_logical — глобальные логические координаты), source_rect_logical, image_px, path PNG; detail=compact (по умолчанию) без вложенных blocks/words, detail=full — полная структура blocks[].lines[].words[]. lang — языки Tesseract, по умолчанию rus+eng. fast=true уменьшает кадр в 2 раза (быстрее, но может снизить точность мелкого текста); повторный OCR того же кадра с теми же параметрами берётся из кэша. Ошибки: OCR_UNAVAILABLE (нет tesseract), OCR_FAILED, INVALID_ARGUMENT. Сначала пробуй AT-SPI snapshot/find; OCR — для канвасов, Flutter, картинок и точных координат текста.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":    screenEnum(),
 				"window_id": map[string]any{"type": "string", "description": "id окна из windows (взаимоисключающе с region)"},
@@ -546,6 +559,7 @@ func (a *App) baseTools() []Tool {
 				"display": map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
 				"lang":    map[string]any{"type": "string", "description": "Языки Tesseract через +, по умолчанию rus+eng"},
 				"detail":  map[string]any{"type": "string", "enum": []string{"compact", "full"}, "description": "compact (по умолчанию): плоские lines[] без words; full: blocks[].lines[].words[]"},
+				"fast":    map[string]any{"type": "boolean", "description": "Уменьшить кадр в 2 раза перед OCR (быстрее; bbox пересчитываются в исходные координаты)"},
 			}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				b, err := a.backend(str(args, "screen"))
@@ -578,7 +592,10 @@ func (a *App) baseTools() []Tool {
 				if engine == nil {
 					engine = ocr.New()
 				}
-				res, err := engine.Recognize(context.Background(), shot.Meta, lang)
+				res, err := engine.RecognizeWith(context.Background(), shot.Meta, lang, ocr.Options{
+					Fast:     flag(args, "fast"),
+					CachePNG: shot.PNG,
+				})
 				if err != nil {
 					return Result{}, err
 				}

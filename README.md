@@ -11,7 +11,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
-| `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп | `grim -o` + PNG-кроп (окно/область/выход) |
+| `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп; для модели `format:jpeg`, `max_width`, `quality` | `grim -o` + PNG-кроп (окно/область/выход); те же параметры сжатия |
 | `windows` | `wmctrl` + `_NET_CLIENT_LIST_STACKING` + `xdotool getwindowgeometry`; `workspace`, `on_active_workspace`, `on_screen` | `hyprctl clients` (`z_source: focus_history`); те же поля |
 | `displays` / `capabilities` | `xdpyinfo` / JSON возможностей | `hyprctl monitors` / JSON возможностей |
 | `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
@@ -21,13 +21,18 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `apps` | `agent-desktop list-apps` | `agent-desktop list-apps` (шина `:0`) |
 | `launch` | запуск с env `:99` | `systemd-run --user` в сессии `:0` (fallback `setsid`), `confirm:true` |
 | `grant_access` / `revoke_access` | lease на окно или `"*"`-сессию (`screen`, `window_id`, `actions`, `ttl_sec`) | то же (требует `confirm:true`, TTL 1–900 с) |
-| `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error | то же |
+| `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error; `observe` — финальный кадр/OCR в том же вызове | то же |
 | `wait_for`, `audit_tail` | оба | оба |
-| `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical` | то же (`window_id`, `region`, `display`, `lang`, `detail`) |
+| `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical`; `fast:true` (2× downscale), кэш по содержимому кадра | то же (`window_id`, `region`, `display`, `lang`, `detail`, `fast`) |
 | `record` | MP4 H.264: `xwd` → `ffmpeg`, по умолчанию 10 fps | `wf-recorder` (по умолчанию 30 fps, `confirm:true`), `monitor`/`region`/`audio`, REC-плашка |
 
 Скриншоты возвращают PNG, локальный `path` и JSON-метаданные (`source_rect_logical`,
 `image_px`, `monitor`, `scale`, `transform`, `occluded`, `occluded_by`). Для
+меньшего payload модели передай `format:"jpeg"`, `max_width` и `quality` — файл
+в `path` при этом остаётся исходным PNG для OCR. В `batch` можно добавить
+`observe:{kind:"screenshot"|"ocr", settle_ms}`: после шагов сервер сам сделает
+финальный кадр (по умолчанию JPEG до 1280px) или OCR и вернёт его вместе с
+результатами действий, без отдельного round-trip. Для
 чтения текста сначала пробуй семантику через AT-SPI (`snapshot`, `find`), а если
 её нет или нужны точные координаты текста на канвасе/картинке — вызывай `ocr`
 (Tesseract, `lang` по умолчанию `rus+eng`): он делает свежий снимок как

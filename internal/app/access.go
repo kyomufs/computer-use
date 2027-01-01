@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kyomufs/computer-use/internal/ocr"
 	"github.com/kyomufs/computer-use/internal/policy"
 	"github.com/kyomufs/computer-use/internal/screen"
 )
@@ -27,6 +29,7 @@ var batchAllowedSet = func() map[string]bool {
 type batchStep struct {
 	tool string
 	args map[string]any
+	def  Tool
 }
 
 type batchStepResult struct {
@@ -212,7 +215,7 @@ func (a *App) parseBatchSteps(raw any, scr string) ([]batchStep, error) {
 			}
 		}
 		args["screen"] = scr
-		steps = append(steps, batchStep{tool: tool, args: args})
+		steps = append(steps, batchStep{tool: tool, args: args, def: def})
 	}
 	return steps, nil
 }
@@ -226,6 +229,147 @@ func (a *App) findBaseTool(name string) (Tool, bool) {
 	return Tool{}, false
 }
 
+type batchObservation struct {
+	kind     string
+	settle   time.Duration
+	shotOpts screen.ScreenshotOptions
+	imgOpts  modelImageOptions
+	lang     string
+	detail   string
+	fast     bool
+}
+
+// parseBatchObservation проверяет observe до выполнения действий, чтобы
+// неверные аргументы не трогали backend.
+func (a *App) parseBatchObservation(raw any, scr string) (batchObservation, error) {
+	obs := batchObservation{kind: "none"}
+	if raw == nil {
+		return obs, nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return obs, fmt.Errorf("%w: observe должно быть объектом", screen.ErrInvalidArgument)
+	}
+	kind := strings.ToLower(strings.TrimSpace(str(m, "kind")))
+	if kind == "" {
+		kind = "none"
+	}
+	switch kind {
+	case "none", "screenshot", "ocr":
+	default:
+		return obs, fmt.Errorf("%w: observe.kind: ожидается none|screenshot|ocr", screen.ErrInvalidArgument)
+	}
+	obs.kind = kind
+	if kind == "none" {
+		return obs, nil
+	}
+	settleMs, present, err := intArg(m, "settle_ms")
+	if err != nil {
+		return obs, err
+	}
+	if !present {
+		settleMs = 150
+	}
+	if settleMs < 0 || settleMs > 10000 {
+		return obs, fmt.Errorf("%w: observe.settle_ms должен быть от 0 до 10000", screen.ErrInvalidArgument)
+	}
+	obs.settle = time.Duration(settleMs) * time.Millisecond
+
+	obsArgs := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		obsArgs[k] = v
+	}
+	obsArgs["screen"] = scr
+	shotOpts, err := screenshotOptions(obsArgs)
+	if err != nil {
+		return obs, err
+	}
+	obs.shotOpts = shotOpts
+
+	if kind == "screenshot" {
+		imgArgs := map[string]any{"format": "jpeg", "max_width": 1280, "quality": 80}
+		for _, k := range []string{"format", "max_width", "quality"} {
+			if v, exists := m[k]; exists && v != nil {
+				imgArgs[k] = v
+			}
+		}
+		imgOpts, err := parseModelImageOptions(imgArgs)
+		if err != nil {
+			return obs, err
+		}
+		obs.imgOpts = imgOpts
+		return obs, nil
+	}
+
+	lang := strings.TrimSpace(str(m, "lang"))
+	if lang == "" {
+		lang = ocr.DefaultLang
+	}
+	if err := ocr.ValidateLang(lang); err != nil {
+		return obs, err
+	}
+	detail := str(m, "detail")
+	if detail == "" {
+		detail = "compact"
+	}
+	if detail != "compact" && detail != "full" {
+		return obs, fmt.Errorf("%w: observe.detail: ожидается compact|full", screen.ErrInvalidArgument)
+	}
+	obs.lang, obs.detail, obs.fast = lang, detail, flag(m, "fast")
+	return obs, nil
+}
+
+// applyBatchObservation делает финальный снимок/OCR после шагов batch.
+// Ошибка наблюдения не отменяет уже выполненные действия: она попадает в
+// observation_error, а results остаются в ответе.
+func (a *App) applyBatchObservation(scr string, obs batchObservation, out map[string]any) ([]byte, string) {
+	if obs.kind == "none" {
+		return nil, ""
+	}
+	if obs.settle > 0 {
+		time.Sleep(obs.settle)
+	}
+	b, err := a.backend(scr)
+	if err != nil {
+		out["observation_error"] = err.Error()
+		return nil, ""
+	}
+	shot, err := b.Screenshot(obs.shotOpts)
+	if err != nil {
+		out["observation_error"] = err.Error()
+		return nil, ""
+	}
+	switch obs.kind {
+	case "screenshot":
+		img, mime, err := encodeModelImage(shot.PNG, obs.imgOpts)
+		if err != nil {
+			out["observation_error"] = err.Error()
+			return nil, ""
+		}
+		out["observation"] = shot.Meta
+		return img, mime
+	case "ocr":
+		engine := a.OCR
+		if engine == nil {
+			engine = ocr.New()
+		}
+		res, err := engine.RecognizeWith(context.Background(), shot.Meta, obs.lang, ocr.Options{
+			Fast:     obs.fast,
+			CachePNG: shot.PNG,
+		})
+		if err != nil {
+			out["observation_error"] = err.Error()
+			return nil, ""
+		}
+		if obs.detail == "compact" {
+			res = res.Compact()
+		}
+		out["observation"] = res
+		return nil, ""
+	}
+	return nil, ""
+}
+
 // batchTool последовательно выполняет write-шаги с одним confirm/lease,
 // останавливается на первой ошибке и аудирует каждую попытку с batch_id.
 func (a *App) batchTool(args map[string]any) (Result, error) {
@@ -234,6 +378,10 @@ func (a *App) batchTool(args map[string]any) (Result, error) {
 		return Result{}, fmt.Errorf("%w: screen: ожидается \"agent\" или \"user\", получено %q", screen.ErrInvalidArgument, scr)
 	}
 	steps, err := a.parseBatchSteps(args["actions"], scr)
+	if err != nil {
+		return Result{}, err
+	}
+	obs, err := a.parseBatchObservation(args["observe"], scr)
 	if err != nil {
 		return Result{}, err
 	}
@@ -257,8 +405,7 @@ func (a *App) batchTool(args map[string]any) (Result, error) {
 		if scr == "user" {
 			a.overlayActivity(scr)
 		}
-		def, _ := a.findBaseTool(step.tool)
-		res, rerr := def.Run(a, step.args)
+		res, rerr := step.def.Run(a, step.args)
 		a.auditMeta(step.tool, scr, step.args, leaseID, batchID, rerr == nil, rerr)
 		if rerr != nil {
 			return Result{}, &batchStopError{
@@ -273,8 +420,32 @@ func (a *App) batchTool(args map[string]any) (Result, error) {
 		"executed": len(results),
 		"results":  results,
 	}
+	img, mime := a.applyBatchObservation(scr, obs, out)
 	j, _ := json.MarshalIndent(out, "", "  ")
-	return Result{Text: string(j), Data: out}, nil
+	return Result{Text: string(j), Image: img, MimeType: mime, Data: out}, nil
+}
+
+func batchObserveSchema() map[string]any {
+	return map[string]any{
+		"type":        "object",
+		"description": "Финальное наблюдение после шагов одним вызовом: screenshot (по умолчанию JPEG до 1280px) или ocr. settle_ms — пауза перед снимком (по умолчанию 150). При ошибке наблюдения действия не отменяются, ошибка возвращается в observation_error.",
+		"properties": map[string]any{
+			"kind":      map[string]any{"type": "string", "enum": []string{"none", "screenshot", "ocr"}, "description": "none (по умолчанию), screenshot или ocr"},
+			"window_id": map[string]any{"type": "string", "description": "опционально: окно для наблюдения"},
+			"region": map[string]any{"type": "object", "properties": map[string]any{
+				"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
+				"w": map[string]any{"type": "integer"}, "h": map[string]any{"type": "integer"},
+			}, "required": []string{"x", "y", "w", "h"}, "description": "Логический прямоугольник"},
+			"display":   map[string]any{"type": "integer", "description": "id монитора из displays"},
+			"settle_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 10000, "description": "Пауза после шагов перед наблюдением, мс (по умолчанию 150)"},
+			"format":    imageFormatProp(),
+			"max_width": map[string]any{"type": "integer", "minimum": 0, "maximum": 10000, "description": "Ширина кадра наблюдения (по умолчанию 1280; 0 — оригинал)"},
+			"quality":   imageQualityProp(),
+			"lang":      map[string]any{"type": "string", "description": "Для ocr: языки Tesseract, по умолчанию rus+eng"},
+			"detail":    map[string]any{"type": "string", "enum": []string{"compact", "full"}, "description": "Для ocr: compact (по умолчанию) или full"},
+			"fast":      map[string]any{"type": "boolean", "description": "Для ocr: уменьшить кадр в 2 раза"},
+		},
+	}
 }
 
 // accessTools добавляет инструменты S6: lease-подтверждения и batch.
@@ -310,7 +481,7 @@ func (a *App) accessTools() []Tool {
 		},
 		{
 			Name:        "batch",
-			Description: "Выполнить серию до 50 write-действий на одном экране последовательно с одним confirm или lease_id. Разрешены только: " + strings.Join(batchAllowedTools, ", ") + " (без batch, launch, grant/revoke и read-тулов). screen наследуется шагам; confirm/lease_id задаются только на верхнем уровне. Останавливается на первой ошибке: BATCH_STOPPED: шаг i/n (tool): причина (batch_id=..., выполнено=k). Каждое действие аудируется с batch_id и lease_id; lease проверяется по действию, окну и TTL на каждом шаге.",
+			Description: "Выполнить серию до 50 write-действий на одном экране последовательно с одним confirm или lease_id. Разрешены только: " + strings.Join(batchAllowedTools, ", ") + " (без batch, launch, grant/revoke и read-тулов). screen наследуется шагам; confirm/lease_id задаются только на верхнем уровне. Останавливается на первой ошибке: BATCH_STOPPED: шаг i/n (tool): причина (batch_id=..., выполнено=k). Каждое действие аудируется с batch_id и lease_id; lease проверяется по действию, окну и TTL на каждом шаге. observe позволяет после последнего шага одним вызовом получить финальный кадр (screenshot, по умолчанию JPEG до 1280px) или OCR (ocr); это убирает отдельный round-trip.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":   screenEnum(),
 				"confirm":  confirmProp(),
@@ -327,6 +498,7 @@ func (a *App) accessTools() []Tool {
 					},
 					"description": "Последовательность шагов {tool,args}",
 				},
+				"observe": batchObserveSchema(),
 			}, "required": []string{"screen", "actions"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
 				return a.batchTool(args)
