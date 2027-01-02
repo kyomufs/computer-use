@@ -102,10 +102,18 @@ type Capabilities struct {
 // По истечении таймаута ошибка оборачивает errSemanticTimeout, чтобы
 // семантический слой мог отличить зависание приложения от его ошибки.
 func run(env []string, timeout time.Duration, name string, args ...string) ([]byte, error) {
+	return runInput(env, timeout, "", name, args...)
+}
+
+// runInput выполняет команду с необязательным stdin.
+func runInput(env []string, timeout time.Duration, input, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

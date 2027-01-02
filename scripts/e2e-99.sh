@@ -299,4 +299,61 @@ expect_error OUT_OF_BOUNDS call click "{\"screen\":\"agent\",\"window_id\":\"$WI
 expect_error OUT_OF_BOUNDS call drag "{\"screen\":\"agent\",\"window_id\":\"$WID1\",\"x1\":9999,\"y1\":10,\"x2\":10,\"y2\":10}"
 echo "OK: e2e :99 (S3: фокус и window-relative ввод) пройден"
 
+# Batch с read-only wait_for/assert: фокус, клик, type, ожидание окна, key, пауза.
+BATCH_ARGS="$(python3 - "$WID1" "$WID2" "$TMP" <<'PY'
+import json, sys
+wid1, wid2, tmp = sys.argv[1:4]
+def st(tool, args):
+    return {"tool": tool, "args": args}
+actions = [
+    st("focus_window", {"window_id": wid2}),
+    st("assert", {"active_window": wid2}),
+    st("focus_window", {"window_id": wid1}),
+    st("click", {"window_id": wid1, "x": 20, "y": 30}),
+    st("type", {"window_id": wid1, "text": f"printf ok > {tmp}/b"}),
+    st("wait_for", {"title": "CueProbe Title", "timeout_ms": 2000, "poll_ms": 50}),
+    st("key", {"window_id": wid1, "combo": "Return"}),
+    st("wait_for", {"ms": 20}),
+    st("assert", {"active_window": wid1}),
+]
+print(json.dumps({"screen": "agent", "confirm": True, "actions": actions}))
+PY
+)"
+call batch "$BATCH_ARGS" >"$TMP/batch.json"
+python3 - "$TMP/batch.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True, d
+assert d.get("executed") == 9, d
+results = d.get("results") or []
+assert len(results) == 9 and all(r.get("ok") for r in results), results
+PY
+for _ in $(seq 1 50); do
+  [ -f "$TMP/b" ] && break
+  sleep 0.1
+done
+[ -f "$TMP/b" ] || fail "batch-команда не выполнилась"
+[ "$(cat "$TMP/b")" = "ok" ] || fail "неожиданное содержимое batch-маркера: $(cat "$TMP/b")"
+echo "OK batch: wait_for/assert/wait_for ms сценарий выполнен"
+
+# assert-ошибка должна остановить batch до key (команда не выполнится).
+BATCH_FAIL_ARGS="$(python3 - "$WID1" "$TMP" <<'PY'
+import json, sys
+wid1, tmp = sys.argv[1:3]
+def st(tool, args):
+    return {"tool": tool, "args": args}
+actions = [
+    st("focus_window", {"window_id": wid1}),
+    st("type", {"window_id": wid1, "text": f"printf bad > {tmp}/f"}),
+    st("assert", {"active_window": "0xdead"}),
+    st("key", {"window_id": wid1, "combo": "Return"}),
+]
+print(json.dumps({"screen": "agent", "confirm": True, "actions": actions}))
+PY
+)"
+expect_error ASSERT_FAILED call batch "$BATCH_FAIL_ARGS"
+sleep 0.2
+[ ! -f "$TMP/f" ] || fail "batch выполнил key после ASSERT_FAILED"
+echo "OK batch: assert остановил сценарий до key"
+
 echo "OK: e2e :99 (S2: window/region/display + метаданные) пройден"

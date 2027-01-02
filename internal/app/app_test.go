@@ -23,8 +23,9 @@ type fakeBackend struct {
 	displays    []screen.Display
 	displaysErr error
 
-	wins    []screen.Window
-	winsErr error
+	wins      []screen.Window
+	winsErr   error
+	winsCalls int
 
 	active         string
 	activeErr      error
@@ -41,6 +42,8 @@ type fakeBackend struct {
 	scrollCalls []fakeScroll
 	typeCalls   []string
 	typeErr     error
+	pasteCalls  []string
+	pasteErr    error
 	keyCalls    []string
 	keyErr      error
 
@@ -68,7 +71,10 @@ func (f *fakeBackend) Displays() ([]screen.Display, error) { return f.displays, 
 func (f *fakeBackend) Capabilities() (screen.Capabilities, error) {
 	return screen.Capabilities{}, nil
 }
-func (f *fakeBackend) Windows() ([]screen.Window, error) { return f.wins, f.winsErr }
+func (f *fakeBackend) Windows() ([]screen.Window, error) {
+	f.winsCalls++
+	return f.wins, f.winsErr
+}
 func (f *fakeBackend) ActiveWindow() (string, error) {
 	f.activeCalls++
 	if f.activeErr != nil {
@@ -105,6 +111,10 @@ func (f *fakeBackend) Scroll(dx, dy int) error {
 func (f *fakeBackend) Type(text string) error {
 	f.typeCalls = append(f.typeCalls, text)
 	return f.typeErr
+}
+func (f *fakeBackend) Paste(text string) error {
+	f.pasteCalls = append(f.pasteCalls, text)
+	return f.pasteErr
 }
 func (f *fakeBackend) Key(combo string) error {
 	f.keyCalls = append(f.keyCalls, combo)

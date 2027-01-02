@@ -18,6 +18,17 @@ var batchAllowedTools = []string{
 	"focus_window", "focus", "click", "drag", "scroll", "type", "key", "click_ref", "set_value",
 }
 
+// batchReadTools — read-шаги, которые batch выполняет между write-действиями
+// без отдельного round-trip.
+var batchReadTools = []string{"wait_for", "assert"}
+
+func batchStepToolEnum() []string {
+	out := make([]string, 0, len(batchAllowedTools)+len(batchReadTools))
+	out = append(out, batchAllowedTools...)
+	out = append(out, batchReadTools...)
+	return out
+}
+
 var batchAllowedSet = func() map[string]bool {
 	m := make(map[string]bool, len(batchAllowedTools))
 	for _, n := range batchAllowedTools {
@@ -30,6 +41,7 @@ type batchStep struct {
 	tool string
 	args map[string]any
 	def  Tool
+	cond *stepCondition // для read-шагов wait_for/assert
 }
 
 type batchStepResult struct {
@@ -172,6 +184,11 @@ func (a *App) parseBatchSteps(raw any, scr string) ([]batchStep, error) {
 		return nil, fmt.Errorf("%w: actions не может содержать больше 50 шагов (получено %d)", screen.ErrInvalidArgument, len(arr))
 	}
 	steps := make([]batchStep, 0, len(arr))
+	defs := make(map[string]Tool)
+	for _, t := range a.baseTools() {
+		defs[t.Name] = t
+	}
+	allowedDesc := strings.Join(batchStepToolEnum(), ", ")
 	for i, item := range arr {
 		num := i + 1
 		m, ok := item.(map[string]any)
@@ -183,12 +200,9 @@ func (a *App) parseBatchSteps(raw any, scr string) ([]batchStep, error) {
 		if tool == "" {
 			return nil, fmt.Errorf("%w: шаг %d: tool обязателен", screen.ErrInvalidArgument, num)
 		}
-		if !batchAllowedSet[tool] {
-			return nil, fmt.Errorf("%w: шаг %d: инструмент %q недопустим в batch (разрешены: %s)", screen.ErrInvalidArgument, num, tool, strings.Join(batchAllowedTools, ", "))
-		}
-		def, found := a.findBaseTool(tool)
-		if !found || !def.Write {
-			return nil, fmt.Errorf("%w: шаг %d: инструмент %q не является write-действием", screen.ErrInvalidArgument, num, tool)
+		isRead := tool == "wait_for" || tool == "assert"
+		if !batchAllowedSet[tool] && !isRead {
+			return nil, fmt.Errorf("%w: шаг %d: инструмент %q недопустим в batch (разрешены: %s)", screen.ErrInvalidArgument, num, tool, allowedDesc)
 		}
 		var args map[string]any
 		switch rawArgs := m["args"].(type) {
@@ -215,6 +229,18 @@ func (a *App) parseBatchSteps(raw any, scr string) ([]batchStep, error) {
 			}
 		}
 		args["screen"] = scr
+		if isRead {
+			cond, err := parseStepCondition(args, tool)
+			if err != nil {
+				return nil, fmt.Errorf("шаг %d: %w", num, err)
+			}
+			steps = append(steps, batchStep{tool: tool, args: args, cond: &cond})
+			continue
+		}
+		def, found := defs[tool]
+		if !found || !def.Write {
+			return nil, fmt.Errorf("%w: шаг %d: инструмент %q не является write-действием", screen.ErrInvalidArgument, num, tool)
+		}
 		steps = append(steps, batchStep{tool: tool, args: args, def: def})
 	}
 	return steps, nil
@@ -370,7 +396,7 @@ func (a *App) applyBatchObservation(scr string, obs batchObservation, out map[st
 	return nil, ""
 }
 
-// batchTool последовательно выполняет write-шаги с одним confirm/lease,
+// batchTool последовательно выполняет шаги с одним confirm/lease,
 // останавливается на первой ошибке и аудирует каждую попытку с batch_id.
 func (a *App) batchTool(args map[string]any) (Result, error) {
 	scr := strings.TrimSpace(str(args, "screen"))
@@ -385,12 +411,48 @@ func (a *App) batchTool(args map[string]any) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	orig, err := a.backend(scr)
+	if err != nil {
+		return Result{}, err
+	}
+	cached := newCachedBackend(orig, scr)
+	batchApp := &App{
+		User: a.User, Agent: a.Agent, Pol: a.Pol, Audit: a.Audit,
+		OCR: a.OCR, Overlay: a.Overlay, Record: a.Record,
+	}
+	if scr == "user" {
+		batchApp.User = cached
+	} else {
+		batchApp.Agent = cached
+	}
+	// Один lock на весь batch: фокус и ввод не перемежаются с параллельными
+	// вызовами этого экрана.
+	unlock := a.lockInput(scr)
+	defer unlock()
 	batchID := newBatchID()
 	confirm := flag(args, "confirm")
 	leaseID := strings.TrimSpace(str(args, "lease_id"))
 	results := make([]batchStepResult, 0, len(steps))
 	for i, step := range steps {
 		num := i + 1
+		var res Result
+		var rerr error
+		if step.cond != nil {
+			switch step.tool {
+			case "wait_for":
+				res, rerr = a.runWaitFor(cached, *step.cond)
+			case "assert":
+				res, rerr = a.runAssert(cached, *step.cond)
+			}
+			a.auditMeta(step.tool, scr, step.args, leaseID, batchID, rerr == nil, rerr)
+			if rerr != nil {
+				return Result{}, &batchStopError{
+					batchID: batchID, step: num, total: len(steps), executed: len(results), tool: step.tool, err: rerr,
+				}
+			}
+			results = append(results, batchStepResult{Tool: step.tool, OK: true, Text: res.Text})
+			continue
+		}
 		use := policy.LeaseUse{
 			LeaseID:  leaseID,
 			WindowID: leaseWindowID(step.tool, step.args),
@@ -405,7 +467,7 @@ func (a *App) batchTool(args map[string]any) (Result, error) {
 		if scr == "user" {
 			a.overlayActivity(scr)
 		}
-		res, rerr := step.def.Run(a, step.args)
+		res, rerr = step.def.Run(batchApp, step.args)
 		a.auditMeta(step.tool, scr, step.args, leaseID, batchID, rerr == nil, rerr)
 		if rerr != nil {
 			return Result{}, &batchStopError{
@@ -481,7 +543,7 @@ func (a *App) accessTools() []Tool {
 		},
 		{
 			Name:        "batch",
-			Description: "Выполнить серию до 50 write-действий на одном экране последовательно с одним confirm или lease_id. Разрешены только: " + strings.Join(batchAllowedTools, ", ") + " (без batch, launch, grant/revoke и read-тулов). screen наследуется шагам; confirm/lease_id задаются только на верхнем уровне. Останавливается на первой ошибке: BATCH_STOPPED: шаг i/n (tool): причина (batch_id=..., выполнено=k). Каждое действие аудируется с batch_id и lease_id; lease проверяется по действию, окну и TTL на каждом шаге. observe позволяет после последнего шага одним вызовом получить финальный кадр (screenshot, по умолчанию JPEG до 1280px) или OCR (ocr); это убирает отдельный round-trip.",
+			Description: "Выполнить серию до 50 шагов на одном экране последовательно с одним confirm или lease_id. Write-действия: " + strings.Join(batchAllowedTools, ", ") + ". Read-шаги: wait_for (аргументы как у standalone wait_for, кроме screen), assert (то же условие без ms/timeout_ms, проверяется сразу; ошибка ASSERT_FAILED останавливает batch). screen наследуется шагам; confirm/lease_id задаются только на верхнем уровне. Аргументы read-шагов проверяются до первого действия; write-шаги проверяют свои аргументы при выполнении. Останавливается на первой ошибке: BATCH_STOPPED: шаг i/n (tool): причина (batch_id=..., выполнено=k). Каждое действие аудируется с batch_id и lease_id; lease проверяется по действию, окну и TTL на каждом шаге. Список окон кешируется на время batch до 500мс и обновляется при промахе и при каждом опросе wait_for/assert; wait_for и assert никогда не работают с устаревшим списком окон. batch целиком держит lock экрана. observe позволяет после последнего шага одним вызовом получить финальный кадр (screenshot, по умолчанию JPEG до 1280px) или OCR (ocr); это убирает отдельный round-trip.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
 				"screen":   screenEnum(),
 				"confirm":  confirmProp(),
@@ -491,7 +553,7 @@ func (a *App) accessTools() []Tool {
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"tool": map[string]any{"type": "string", "enum": batchAllowedTools},
+							"tool": map[string]any{"type": "string", "enum": batchStepToolEnum()},
 							"args": map[string]any{"type": "object", "description": "Аргументы шага без confirm/lease_id; screen можно не указывать"},
 						},
 						"required": []string{"tool"},

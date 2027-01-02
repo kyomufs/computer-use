@@ -16,13 +16,13 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `displays` / `capabilities` | `xdpyinfo` / JSON возможностей | `hyprctl monitors` / JSON возможностей |
 | `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
 | `click` / `drag` / `scroll` | `xdotool` | `ydotool`; `click` сначала пробует абсолютный Hyprland Lua `cursor.move` с проверкой позиции, затем шаги с обратной связью |
-| `type` / `key` | `xdotool` (`type`: задержка 2 мс, `CU_TYPE_DELAY_MS` 0–100) | `ydotool` (временно US-раскладка, затем возврат) |
+| `type` / `key` | `xdotool` (`type`: задержка 2 мс, `CU_TYPE_DELAY_MS` 0–100) | `ydotool` (временно US-раскладка, затем возврат); `type paste:true` → `wl-copy` + Ctrl+V без смены раскладки |
 | `snapshot` / `find` / `click_ref` / `set_value` | `agent-desktop` (AT-SPI `:99`) | `agent-desktop` (AT-SPI пользовательской сессии) |
 | `apps` | `agent-desktop list-apps` | `agent-desktop list-apps` (шина `:0`) |
 | `launch` | запуск с env `:99` | `systemd-run --user` в сессии `:0` (fallback `setsid`), `confirm:true` |
 | `grant_access` / `revoke_access` | lease на окно или `"*"`-сессию (`screen`, `window_id`, `actions`, `ttl_sec`) | то же (требует `confirm:true`, TTL 1–900 с) |
-| `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error; `observe` — финальный кадр/OCR в том же вызове | то же |
-| `wait_for`, `audit_tail` | оба | оба |
+| `batch` | до 50 шагов: write-действия и read-only `wait_for`/`assert`, один `confirm`/lease, stop-on-error, кеш окон; `observe` — финальный кадр/OCR в том же вызове | то же |
+| `wait_for`, `audit_tail` | ожидание окна/активного окна/AT-SPI/OCR (`timeout_ms`/`poll_ms`) или пауза `ms`; аудит | то же |
 | `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical`; `fast:true` (2× downscale + sharpen), кэш по содержимому кадра | то же (`window_id`, `region`, `display`, `lang`, `detail`, `fast`) |
 | `observe` | один read-only вызов: `auto` → AT-SPI `snapshot` → быстрый compact OCR → JPEG; режимы `a11y`/`ocr`/`screenshot`, `include_image`, `settle_ms` | то же |
 | `record` | MP4 H.264: `xwd` → `ffmpeg`, по умолчанию 10 fps | `wf-recorder` (по умолчанию 30 fps, `confirm:true`), `monitor`/`region`/`audio`, REC-плашка |
@@ -95,11 +95,23 @@ scrolling-layout Hyprland); `source_rect_logical` показывает точн�
 lease на окно (или на всю сессию с `window_id:"*"`) со списком действий и TTL
 (1–900 с, по умолчанию 60). Write-инструменты принимают `lease_id` вместо
 `confirm:true`; lease проверяется по screen/window/action и сроку, `revoke_access`
-отзывает его. `read`-режим никогда не обходится lease или confirm. `batch`
-выполняет 1–50 write-действий (`focus_window`/`focus`, `click`, `drag`, `scroll`,
-`type`, `key`, `click_ref`, `set_value`) последовательно с одним `confirm` или
-lease, останавливается на первой ошибке (`BATCH_STOPPED: шаг ...`) и пишет в
-аудит `batch_id`/`lease_id` для каждого шага и обёртки.
+отзывает его. `read`-режим никогда не обходится lease или confirm. `batch` выполняет 1–50 шагов последовательно с одним `confirm` или lease:
+write-действия (`focus_window`/`focus`, `click`, `drag`, `scroll`, `type`, `key`,
+`click_ref`, `set_value`) и read-only `wait_for`/`assert`. Read-шаги не требуют
+confirm/lease и валидируются до первого действия; `assert` проверяет условие
+сразу и при несоответствии останавливает batch с `ASSERT_FAILED`; `wait_for` ждёт
+окно (`id`/`window_id`/`title`/`window_app`), `active_window`, текст AT-SPI
+(`text`+`app`) или OCR (`ocr_text`+`lang`/`fast`/`detail`/`region`/`display`) с
+`timeout_ms`/`poll_ms`, либо просто спит `ms`. Любая ошибка останавливает batch
+(`BATCH_STOPPED: шаг ...`), последующие шаги не выполняются; в аудит пишутся
+`batch_id`/`lease_id` каждого шага и обёртки. На время batch список окон
+кешируется (TTL 500 мс), при промахе `window_id` и в каждом опросе
+`wait_for`/`assert` обновляется; активное окно и снимки не кешируются.
+Standalone `wait_for` принимает те же условия, `timeout_ms` (по умолчанию 10000,
+максимум 60000) и `poll_ms` (100, 25–5000), сохраняя старые `ms`/`id`/`text`.
+`type` с `paste:true` на `:0` кладёт текст в clipboard через `wl-copy` и шлёт
+Ctrl+V evdev-кодами без переключения раскладки; на `:99` возвращается
+`UNSUPPORTED`.
 
 На `:0` семантические инструменты работают через пользовательскую AT-SPI-шину:
 адрес берётся у `org.a11y.Bus` на сессионной шине и пингуется на каждом вызове.

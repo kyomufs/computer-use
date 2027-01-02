@@ -352,11 +352,7 @@ func inputWindow(b Backend, args map[string]any) (*screen.Window, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	wins, err := b.Windows()
-	if err != nil {
-		return nil, err
-	}
-	win, err := screen.ResolveWindow(wins, screen.WindowSelector{ID: raw})
+	win, err := resolveWindowRefreshing(b, screen.WindowSelector{ID: raw})
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +360,29 @@ func inputWindow(b Backend, args map[string]any) (*screen.Window, error) {
 		return nil, fmt.Errorf("%w: окно %q скрыто/свёрнуто/вне экрана", screen.ErrWindowNotVisible, win.ID)
 	}
 	return &win, nil
+}
+
+// resolveWindowRefreshing резолвит окно и при промахе один раз обновляет кеш
+// списка окон (актуально для шагов batch, где cachedBackend живёт между шагами).
+func resolveWindowRefreshing(b Backend, sel screen.WindowSelector) (screen.Window, error) {
+	wins, err := b.Windows()
+	if err != nil {
+		return screen.Window{}, err
+	}
+	win, err := screen.ResolveWindow(wins, sel)
+	if errors.Is(err, screen.ErrWindowNotFound) {
+		if _, cached := b.(interface{ InvalidateWindows() }); cached {
+			// Внутри batch список окон может быть кеширован; окно могло появиться
+			// после предыдущего шага.
+			invalidateWindows(b)
+			wins, err = b.Windows()
+			if err != nil {
+				return screen.Window{}, err
+			}
+			win, err = screen.ResolveWindow(wins, sel)
+		}
+	}
+	return win, err
 }
 
 func focusForInput(b Backend, win *screen.Window) error {
@@ -401,11 +420,7 @@ func (a *App) focusTool(args map[string]any, selFn func(map[string]any) (screen.
 	}
 	unlock := a.lockInput(scr)
 	defer unlock()
-	wins, err := b.Windows()
-	if err != nil {
-		return Result{}, err
-	}
-	win, err := screen.ResolveWindow(wins, sel)
+	win, err := resolveWindowRefreshing(b, sel)
 	if err != nil {
 		return Result{}, err
 	}
@@ -929,14 +944,20 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "type",
-			Description: "Ввести текст с клавиатуры. Без window_id — в активное окно. С window_id — активирует окно и проверяет фокус перед вводом (FOCUS_FAILED/FOCUS_MISMATCH).",
+			Description: "Ввести текст с клавиатуры. Без window_id — в активное окно. С window_id — активирует окно и проверяет фокус перед вводом (FOCUS_FAILED/FOCUS_MISMATCH). paste:true на :0 вставляет текст через wl-copy+Ctrl+V без переключения раскладки (для смешанного/длинного текста; на :99 — UNSUPPORTED).",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(), "window_id": map[string]any{"type": "string", "description": "опционально: id окна из windows"}, "text": map[string]any{"type": "string"}, "confirm": confirmProp(),
+				"screen": screenEnum(), "window_id": map[string]any{"type": "string", "description": "опционально: id окна из windows"}, "text": map[string]any{"type": "string"},
+				"paste":   map[string]any{"type": "boolean", "description": "Вставить через буфер обмена (wl-copy + Ctrl+V) вместо ydotool type; на :0 обходит смену раскладки"},
+				"confirm": confirmProp(),
 			}, "required": []string{"screen", "text"}},
 			Write: true,
 			Run: func(a *App, args map[string]any) (Result, error) {
 				scr := str(args, "screen")
 				b, err := a.backend(scr)
+				if err != nil {
+					return Result{}, err
+				}
+				paste, err := boolArgDefault(args, "paste", false)
 				if err != nil {
 					return Result{}, err
 				}
@@ -949,7 +970,18 @@ func (a *App) baseTools() []Tool {
 				if err := focusForInput(b, win); err != nil {
 					return Result{}, err
 				}
-				if err := b.Type(str(args, "text")); err != nil {
+				text := str(args, "text")
+				if paste {
+					paster, ok := b.(interface{ Paste(string) error })
+					if !ok {
+						return Result{}, fmt.Errorf("%w: paste недоступен на экране %q; используй type без paste", screen.ErrUnsupported, scr)
+					}
+					if err := paster.Paste(text); err != nil {
+						return Result{}, err
+					}
+					return Result{Text: "type: ok (paste)"}, nil
+				}
+				if err := b.Type(text); err != nil {
 					return Result{}, err
 				}
 				return Result{Text: "type: ok"}, nil
@@ -1058,54 +1090,28 @@ func (a *App) baseTools() []Tool {
 		},
 		{
 			Name:        "wait_for",
-			Description: "Подождать: ms миллисекунд, или появление окна с id/подстрокой title, или текст в AT-SPI-дереве (agent).",
+			Description: "Подождать: ms миллисекунд ИЛИ условие (id/window_id/title/window_app — окно, active_window — активное окно, text — подстрока в AT-SPI-дереве, ocr_text — подстрока в OCR-тексте свежего снимка). Условия проверяются опросом до timeout_ms (по умолчанию 10000, максимум 60000), poll_ms по умолчанию 100 (25..5000). ms нельзя сочетать с условиями; при таймауте — WAIT_TIMEOUT. Для assert внутри batch — тот же набор условий без ms/timeout_ms/poll_ms.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{
-				"screen": screenEnum(), "ms": map[string]any{"type": "integer"},
-				"id": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
-				"timeout_ms": map[string]any{"type": "integer", "description": "Таймаут ожидания, по умолчанию 10000"},
+				"screen":        screenEnum(),
+				"ms":            map[string]any{"type": "integer", "description": "Просто подождать N мс (нельзя сочетать с условиями)"},
+				"id":            map[string]any{"type": "string", "description": "Подстрока id или title окна (без учёта регистра)"},
+				"window_id":     map[string]any{"type": "string", "description": "Точный id окна из windows"},
+				"title":         map[string]any{"type": "string", "description": "Подстрока title окна"},
+				"window_app":    map[string]any{"type": "string", "description": "Подстрока класса/приложения окна"},
+				"active_window": map[string]any{"type": "string", "description": "id активного окна (activewindow)"},
+				"text":          map[string]any{"type": "string", "description": "Подстрока в AT-SPI-дереве (JSON snapshot), с учётом регистра"},
+				"app":           map[string]any{"type": "string", "description": "Приложение для text"},
+				"ocr_text":      map[string]any{"type": "string", "description": "Подстрока в OCR-тексте свежего снимка (без учёта регистра)"},
+				"lang":          map[string]any{"type": "string", "description": "Языки Tesseract для ocr_text, по умолчанию rus+eng"},
+				"fast":          map[string]any{"type": "boolean", "description": "Быстрый OCR для ocr_text (по умолчанию true)"},
+				"detail":        map[string]any{"type": "string", "enum": []string{"compact", "full"}, "description": "Детализация OCR для ocr_text, по умолчанию compact"},
+				"region":        map[string]any{"type": "object", "description": "Область снимка для ocr_text: {x,y,w,h} (логические)"},
+				"display":       map[string]any{"type": "integer", "description": "id монитора из displays (опционально)"},
+				"timeout_ms":    map[string]any{"type": "integer", "description": "Таймаут ожидания, по умолчанию 10000, максимум 60000"},
+				"poll_ms":       map[string]any{"type": "integer", "description": "Интервал опроса, по умолчанию 100 (25..5000)"},
 			}, "required": []string{"screen"}},
 			Run: func(a *App, args map[string]any) (Result, error) {
-				b, err := a.backend(str(args, "screen"))
-				if err != nil {
-					return Result{}, err
-				}
-				if ms := num(args, "ms"); ms > 0 {
-					time.Sleep(time.Duration(ms) * time.Millisecond)
-					return Result{Text: fmt.Sprintf("wait_for: slept %dms", ms)}, nil
-				}
-				id, text := str(args, "id"), str(args, "text")
-				if id == "" && text == "" {
-					return Result{}, errors.New("wait_for: укажи ms, id или text")
-				}
-				timeout := num(args, "timeout_ms")
-				if timeout <= 0 {
-					timeout = 10000
-				}
-				deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
-				for {
-					if id != "" {
-						if wins, err := b.Windows(); err == nil {
-							for _, w := range wins {
-								if strings.Contains(w.ID, id) || strings.Contains(w.Title, id) {
-									return Result{Text: "wait_for: окно появилось: " + w.Title}, nil
-								}
-							}
-						}
-					}
-					if text != "" {
-						snap, serr := b.Snapshot(str(args, "app"))
-						if serr == nil {
-							j, _ := json.Marshal(snap)
-							if strings.Contains(string(j), text) {
-								return Result{Text: "wait_for: текст найден: " + text}, nil
-							}
-						}
-					}
-					if time.Now().After(deadline) {
-						return Result{}, fmt.Errorf("wait_for: таймаут %dms", timeout)
-					}
-					time.Sleep(300 * time.Millisecond)
-				}
+				return a.waitFor(args)
 			},
 		},
 		{

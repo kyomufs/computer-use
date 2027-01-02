@@ -117,6 +117,14 @@ write-инструменты принимают `lease_id` вместо `confirm
 - `click target_text` переиспользует OCR-кэш MCP-процесса по тому же кадру: после `observe` клик по видимой метке занимает ~0.17 с вместо ~1.39 с.
 - Замер DSH-агентом на демо-странице (:99): MCP-инструменты observe + click + observe — 3.76 с → 1.61 с; полный прогон агента 32.8 → 24.9 с (остальное — задержка модели/сеть).
 
+### Batch sequence fast path 0.4.8
+
+- `batch.actions` принимает read-only `wait_for`/`assert` вместе с write-шагами; аргументы read-шагов проверяются до первого действия. `assert` проверяет условие сразу и останавливает batch с `ASSERT_FAILED`, `wait_for` ждёт до `timeout_ms` (по умолчанию 10000, максимум 60000, опрос 100 мс, 25–5000) и возвращает `WAIT_TIMEOUT`; ошибка оборачивается в `BATCH_STOPPED` с номером шага и `batch_id`, последующие шаги не выполняются. Read-шаги не требуют confirm/lease, аудируются как остальные.
+- Условия общие для standalone `wait_for` и batch: окно (`id`, `window_id`, `title`, `window_app`), `active_window`, текст AT-SPI (`text`+`app`), OCR (`ocr_text`+`lang`/`fast`/`detail`/`region`/`display`); `ms` — пауза, несовместимая с условиями. Старые `ms`/`id`/`text` совместимы; XID сравниваются с нормализацией (`0x10` = `0x00000010`).
+- На время batch `cachedBackend` кеширует `Windows()` с TTL 500 мс; промах `window_id` сбрасывает кеш и повторяет запрос один раз, `wait_for`/`assert` сбрасывают кеш на каждом опросе, пауза `wait_for ms` — после сна. `ActiveWindow` и снимки не кешируются. Весь batch удерживает input-lock экрана.
+- `type paste:true`: `screen.User.Paste` кладёт текст в clipboard (stdin `wl-copy`) и шлёт `ydotool key 29:1 47:1 47:0 29:0`; `withUSLayout` и `hyprctl` для этого не вызываются. Backend без `Paste` (`:99`) возвращает `UNSUPPORTED`; `cachedBackend.Paste` проксирует метод только если он есть у базового backend. Policy/lease/audit остаются как у `type`.
+- E2E `scripts/e2e-99.sh` включает batch-сценарий с `assert`/`wait_for`/`wait_for ms` и проверкой остановки после `ASSERT_FAILED`; unit-тесты — `sequence_test.go`, `paste_test.go`, `go test ./...`.
+
 ## Критерии готовности (проверяемые)
 
 1. `computer-used tools/list` → ≥12 инструментов, exit 0.

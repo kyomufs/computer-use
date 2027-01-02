@@ -494,6 +494,23 @@ func (u *User) Type(text string) error {
 	})
 }
 
+// Paste кладёт текст в Wayland-clipboard и отправляет Ctrl+V evdev-кодами.
+// Раскладка не переключается: сочетание Ctrl+V не зависит от активного языка,
+// а wl-copy не требует клавиатурного ввода. Это обходит клавиатуры Hyprland без
+// US-раскладки, из-за которых withUSLayout завершается ошибкой.
+func (u *User) Paste(text string) error {
+	if text == "" {
+		return nil
+	}
+	if _, err := runInput(u.env, 3*time.Second, text, "wl-copy"); err != nil {
+		return fmt.Errorf("paste на :0: wl-copy: %w", err)
+	}
+	if err := ydotool(u, "key", "29:1", "47:1", "47:0", "29:0"); err != nil {
+		return fmt.Errorf("paste на :0: Ctrl+V: %w", err)
+	}
+	return nil
+}
+
 func (u *User) Key(combo string) error {
 	codes, err := parseCombo(combo)
 	if err != nil {

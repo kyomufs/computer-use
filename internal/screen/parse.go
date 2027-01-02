@@ -20,6 +20,11 @@ func normalizeXID(id string) string {
 	return fmt.Sprintf("0x%08x", v)
 }
 
+// XIDEqual сравнивает id окон с нормализацией формата 0x... .
+func XIDEqual(a, b string) bool {
+	return normalizeXID(a) == normalizeXID(b)
+}
+
 // parseWmctrlList разбирает `wmctrl -lpGx`:
 // id desktop pid x y w h class host title...
 func parseWmctrlList(out []byte) []Window {

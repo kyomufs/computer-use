@@ -32,6 +32,11 @@
   уменьшенная задержка набора в `:99`.
 - Версия `0.4.7`: захват `:99` через `xwd` + Go (fallback `import`) и sharpen
   для fast OCR — observe/click быстрее без потери распознавания меток.
+- Версия `0.4.8`: `batch` умеет read-only `wait_for`/`assert` с окнами,
+  активным окном, AT-SPI и OCR, кеширует список окон на время batch и
+  останавливается на `ASSERT_FAILED`; standalone `wait_for` получил те же
+  условия; `type paste:true` на `:0` вставляет через `wl-copy` + Ctrl+V без
+  переключения раскладки.
 - Установка и нюансы (двойное объявление записи, `hmr.executing.exit`,
   `tigervnc`) описаны в корневом `README.md`, раздел «Плагин для DSH».
 
