@@ -3,15 +3,10 @@
 Плагин DeepSeek Harness для `computer-used`: host (`index.js`) и web-клиент
 (`client.js`) в одном пакете.
 
-- Host: `systemPrompt.section` с правилом про `:99`/`:0`, логические координаты,
-  `workspace`/`on_active_workspace` у `windows` и `window_id`-relative ввод,
-  `window_screenshot`/vision (`dsh-vision-lite`: `vision_describe`,
-  `vision_ocr`; `ocr` — fallback и для точных `bbox_logical`),
-  `ocr` (сначала AT-SPI `snapshot`/`find`; полноэкранный compact `ocr` без
-  `window_id`; `detail:"full"` для вложенных blocks/words; `window_id` —
-  активное окно), `record` (MP4 H.264: `:99` xwd+ffmpeg, `:0` wf-recorder с `confirm:true`,
-  статус/путь, REC-плашка на `:0`), а
-  также `grant_access`/`revoke_access`/`batch` (lease, TTL, `read`-deny);
+- Host: `systemPrompt.section` с кратким контрактом про `screen` (`agent` :99
+  по умолчанию, `user` :0 — только для реального рабочего стола или по явной
+  просьбе), подтверждения и логические координаты; описания инструментов
+  принадлежат MCP, а маршрутизация — `dsh-toolmap`;
   `tools.guard`, скрывающий `mcp__computer-use__*` при `enabled: false`;
   синхронизация MCP-записи `mcp-computer-use` через
   `pluginManager.setPluginEnabled`; owner-only маршруты

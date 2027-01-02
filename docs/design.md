@@ -90,7 +90,7 @@ write-инструменты принимают `lease_id` вместо `confirm
 - Пакет `internal/ocr`: `OCR{bin}` → `ocr.New()`; `Recognize(ctx, meta screen.ScreenshotMeta, lang string) (Result, error)` запускает `tesseract <png> stdout -l <lang> --psm 3 tsv` (таймаут 20 с, `OMP_THREAD_LIMIT=2`; путь `tesseract` из `Bin`, `OCR_BIN` или `PATH`, PNG — `meta.Path`). Ошибки: `OCR_UNAVAILABLE` (тула нет), `OCR_FAILED` (код/пустой/нечитаемый TSV), `INVALID_ARGUMENT`.
 - `ParseTSV` берёт только level=5 (слова), склеивает строки/блоки, считает средний confidence, переводит пиксельные bbox в **глобальные логические** `bbox_logical` по `ImagePx` и `SourceRectLogical` с клампом в границы снимка. Результат: `screen`, `engine: "tesseract"`, `lang`, `kind`, `coordinate_space: "logical"`, `path` (PNG), `source_rect_logical`, `image_px`, `display_id`, `monitor`, `window_id`, `scale`, `blocks[].lines[].words[]` (`text`, `confidence`, `bbox_logical`), `text`.
 - Инструмент `ocr` (read-only, `screen` обязателен): `window_id` или `region{x,y,w,h}` взаимоисключающие, опционально `display`, `lang` (по умолчанию `rus+eng`). Делает свежий снимок теми же `ScreenshotOptions`, что `screenshot`/`window_screenshot`. Клик по тексту — центр `bbox_logical` без `window_id` (глобальные координаты) либо с вычитанием начала окна.
-- Вижн (`dsh-vision-lite`: `vision_describe`, `vision_ocr`) остаётся для картинок и сложной вёрстки; AT-SPI `snapshot`/`find` — приоритетный путь для семантики.
+- Вижн (`dsh-vision-lite`: `vision_describe`) остаётся для картинок и сложной вёрстки; AT-SPI `snapshot`/`find` — приоритетный путь для семантики.
 
 ### Overlay на `:0`
 
