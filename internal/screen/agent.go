@@ -113,32 +113,40 @@ func (a *Agent) Screenshot(opts ScreenshotOptions) (ScreenshotResult, error) {
 	if err != nil {
 		return ScreenshotResult{}, err
 	}
-	src := shotPath("agent-src")
-	direct := win != nil
-	if direct {
-		if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", win.ID, src); err != nil {
-			os.Remove(src)
-			direct = false
+	var pngBytes []byte
+	var finalPath string
+	var size ImageSize
+	if b, p, s, xerr := a.captureAgentXWD(pixel); xerr == nil {
+		pngBytes, finalPath, size = b, p, s
+	} else {
+		// Резервный путь: ImageMagick import (окно напрямую или root).
+		src := shotPath("agent-src")
+		direct := win != nil
+		if direct {
+			if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", win.ID, src); err != nil {
+				os.Remove(src)
+				direct = false
+			}
 		}
-	}
-	if !direct {
-		if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", "root", src); err != nil {
-			os.Remove(src)
+		if !direct {
+			if _, err := run(a.baseEnv(), 15*time.Second, "import", "-window", "root", src); err != nil {
+				os.Remove(src)
+				return ScreenshotResult{}, err
+			}
+		}
+		crop := &pixel
+		if direct {
+			if win.Rect == target {
+				crop = nil
+			} else {
+				rel := Rect{X: target.X - win.Rect.X, Y: target.Y - win.Rect.Y, W: target.W, H: target.H}
+				crop = &rel
+			}
+		}
+		pngBytes, finalPath, size, err = saveScreenshot("agent", src, crop)
+		if err != nil {
 			return ScreenshotResult{}, err
 		}
-	}
-	var crop *Rect = &pixel
-	if direct {
-		if win.Rect == target {
-			crop = nil
-		} else {
-			rel := Rect{X: target.X - win.Rect.X, Y: target.Y - win.Rect.Y, W: target.W, H: target.H}
-			crop = &rel
-		}
-	}
-	pngBytes, finalPath, size, err := saveScreenshot("agent", src, crop)
-	if err != nil {
-		return ScreenshotResult{}, err
 	}
 	scale := d.Scale
 	if scale <= 0 {

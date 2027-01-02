@@ -11,7 +11,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 
 | Инструмент | `:99` (agent) | `:0` (user) |
 |---|---|---|
-| `screenshot` / `window_screenshot` | `import -window root` + PNG-кроп; модели по умолчанию отдаётся JPEG ≤1280px (`format`, `max_width`, `quality`), `path` остаётся PNG | `grim -o` + PNG-кроп (окно/область/выход); те же параметры сжатия |
+| `screenshot` / `window_screenshot` | `xwd -root` + Go-декодирование/кроп/PNG (fallback `import`), ~0.11 с; модели по умолчанию отдаётся JPEG ≤1280px (`format`, `max_width`, `quality`), `path` остаётся PNG | `grim -o` + PNG-кроп (окно/область/выход); те же параметры сжатия |
 | `windows` | `wmctrl` + `_NET_CLIENT_LIST_STACKING` + `xdotool getwindowgeometry`; `workspace`, `on_active_workspace`, `on_screen` | `hyprctl clients` (`z_source: focus_history`); те же поля |
 | `displays` / `capabilities` | `xdpyinfo` / JSON возможностей | `hyprctl monitors` / JSON возможностей |
 | `focus` / `focus_window` | `wmctrl -i -a` | Hyprland Lua `focuswindow`; выбор по id/title/app |
@@ -23,7 +23,7 @@ MCP-сервер для агента: собственный экран `:99` (X
 | `grant_access` / `revoke_access` | lease на окно или `"*"`-сессию (`screen`, `window_id`, `actions`, `ttl_sec`) | то же (требует `confirm:true`, TTL 1–900 с) |
 | `batch` | до 50 write-действий с одним `confirm`/lease, stop-on-error; `observe` — финальный кадр/OCR в том же вызове | то же |
 | `wait_for`, `audit_tail` | оба | оба |
-| `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical`; `fast:true` (2× downscale), кэш по содержимому кадра | то же (`window_id`, `region`, `display`, `lang`, `detail`, `fast`) |
+| `ocr` | Tesseract на свежем снимке; compact `text`+`lines[]` или `detail:"full"` → `blocks[]`; `bbox_logical`; `fast:true` (2× downscale + sharpen), кэш по содержимому кадра | то же (`window_id`, `region`, `display`, `lang`, `detail`, `fast`) |
 | `observe` | один read-only вызов: `auto` → AT-SPI `snapshot` → быстрый compact OCR → JPEG; режимы `a11y`/`ocr`/`screenshot`, `include_image`, `settle_ms` | то же |
 | `record` | MP4 H.264: `xwd` → `ffmpeg`, по умолчанию 10 fps | `wf-recorder` (по умолчанию 30 fps, `confirm:true`), `monitor`/`region`/`audio`, REC-плашка |
 

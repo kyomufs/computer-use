@@ -36,3 +36,29 @@ func TestDownscaleWidthKeepsAspectAndSmallImages(t *testing.T) {
 		t.Fatal("small/disabled downscale must return the source image")
 	}
 }
+
+func TestSharpenPreservesFlatAndAmplifiesEdge(t *testing.T) {
+	flat := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for i := 0; i < len(flat.Pix); i += 4 {
+		flat.Pix[i], flat.Pix[i+1], flat.Pix[i+2], flat.Pix[i+3] = 100, 100, 100, 255
+	}
+	got := Sharpen(flat, 1.0)
+	if got.RGBAAt(1, 1).R != 100 || got.RGBAAt(2, 2).R != 100 {
+		t.Fatalf("flat region changed: %+v", got.RGBAAt(1, 1))
+	}
+
+	edge := image.NewRGBA(image.Rect(0, 0, 3, 3))
+	for y := 0; y < 3; y++ {
+		for x := 0; x < 3; x++ {
+			v := uint8(50)
+			if x == 1 && y == 1 {
+				v = 150
+			}
+			edge.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	sharp := Sharpen(edge, 1.0)
+	if sharp.RGBAAt(0, 0).R >= edge.RGBAAt(0, 0).R {
+		t.Fatalf("neighbor of bright center should darken: got %d", sharp.RGBAAt(0, 0).R)
+	}
+}

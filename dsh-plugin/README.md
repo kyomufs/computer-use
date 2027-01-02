@@ -30,6 +30,8 @@
   `detail=compact`/кэшем/fast-режимом с fallback на полный кадр, `click` по
   видимому тексту (`target_text`), быстрый указатель `:0` через Hyprland и
   уменьшенная задержка набора в `:99`.
+- Версия `0.4.7`: захват `:99` через `xwd` + Go (fallback `import`) и sharpen
+  для fast OCR — observe/click быстрее без потери распознавания меток.
 - Установка и нюансы (двойное объявление записи, `hmr.executing.exit`,
   `tigervnc`) описаны в корневом `README.md`, раздел «Плагин для DSH».
 

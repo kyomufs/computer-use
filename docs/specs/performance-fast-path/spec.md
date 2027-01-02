@@ -74,6 +74,13 @@ scope_paths: internal/**, dsh-plugin/**, docs/**, README.md
   описания инструментов описывают default JPEG/1280, `observe`, `batch.observe`,
   `target_text`; старые упоминания «PNG по умолчанию» исправлены.
   check: `go test ./...` и `go vet ./...`, затем `go build ./...`.
+- AC-7 (быстрый захват :99 и sharpen для OCR): `Agent.Screenshot` сначала
+  использует `xwd` + `decodeXWD` + Go-кроп/PNG, при ошибке/неподдерживаемом XWD
+  откатывается на `import`; `prepareFastPNG` применяет `imageutil.Sharpen`,
+  поэтому Tesseract psm 3 на уменьшенном кадре читает кнопку `CLICK ME`, а
+  `click target_text` не уходит в полный OCR-fallback.
+  check: `go test ./... -run 'TestDecodeXWD|TestSharpen'` и смоук на :99
+  демо-страницы (observe → click target_text → verify), `./scripts/e2e-99.sh`.
 
 ## Decisions
 
@@ -116,3 +123,10 @@ scope_paths: internal/**, dsh-plugin/**, docs/**, README.md
   наследовал лимит 1280 и молча уменьшал PNG. Исправлено: явный PNG без
   `max_width` сохраняет исходный размер (`TestScreenshotDefaultFastModelImage`);
   e2e-скрипты явно запрашивают PNG там, где проверяют геометрию файла.
+- 2027-01-02: `Agent.Screenshot` на `:99` переведён на `xwd` + Go XWD v7
+  (декодер `internal/screen/xwd.go`, fallback `import`); `prepareFastPNG`
+  применяет unsharp mask `imageutil.Sharpen`. Замеры CLI (3 прогона):
+  `screenshot` 111–134 мс, `ocr fast eng` 396–404 мс, `observe auto` 551–563 мс,
+  `click target_text` 530 мс (fresh) / 166 мс (кэш после `observe`).
+  DSH-агент на демо-странице: observe/click/observe 1.61 с против 3.76 с на
+  v0.4.6, полный прогон 24.9 с против 32.8 с; `go test ./...` exit 0.

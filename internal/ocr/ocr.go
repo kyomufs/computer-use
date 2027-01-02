@@ -282,14 +282,15 @@ func prepareFastPNG(meta screen.ScreenshotMeta) (string, screen.ScreenshotMeta, 
 	if dstH < 1 {
 		dstH = 1
 	}
-	small := imageutil.Resize(img, dstW, dstH)
+	small := imageutil.Sharpen(imageutil.Resize(img, dstW, dstH), 1.0)
 	tmp, err := os.CreateTemp("", "computer-use-ocr-*.png")
 	if err != nil {
 		return "", meta, func() {}, fmt.Errorf("%w: временный файл OCR: %v", ErrFailed, err)
 	}
 	tmpPath := tmp.Name()
 	cleanup := func() { _ = os.Remove(tmpPath) }
-	if err := png.Encode(tmp, small); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(tmp, small); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return "", meta, func() {}, fmt.Errorf("%w: кодирование уменьшенного PNG: %v", ErrFailed, err)

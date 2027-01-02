@@ -110,6 +110,13 @@ write-инструменты принимают `lease_id` вместо `confirm
 - На `:0` `MovePointer` сначала вызывает Hyprland Lua `hl.dsp.cursor.move`, проверяет `cursorpos` и откатывается на прежний ydotool-цикл при ошибке/промахе за 150 мс. На `:99` `xdotool type` использует `--delay 2` (`CU_TYPE_DELAY_MS=0..100`).
 - `batch.observe` (`kind: screenshot|ocr`, `settle_ms`) возвращает финальный кадр/OCR в том же вызове.
 
+### Fast path 0.4.7
+
+- `:99` `screenshot`/`window_screenshot`/`ocr`/`observe`/`click target_text` снимают root через `xwd -root -silent` и декодируют XWD v7 (ZPixmap 32bpp TrueColor LSBFirst) в Go; кроп и PNG-кодирование (`BestSpeed`) выполняются в памяти. При другом формате XWD или ошибке — прежний fallback на ImageMagick `import`. Замер: `screenshot` 535 → ~111–134 мс, `ocr fast` 920 → ~400 мс.
+- `prepareFastPNG` после box-downscale применяет unsharp mask (`imageutil.Sharpen`, 3×3, amount 1.0): без него Tesseract psm 3 читал `CLICK ME` как `LICK ME`; с sharpen быстрый OCR распознаёт метку и больше не уходит в полный fallback. PNG для OCR кодируется `BestSpeed`.
+- `click target_text` переиспользует OCR-кэш MCP-процесса по тому же кадру: после `observe` клик по видимой метке занимает ~0.17 с вместо ~1.39 с.
+- Замер DSH-агентом на демо-странице (:99): MCP-инструменты observe + click + observe — 3.76 с → 1.61 с; полный прогон агента 32.8 → 24.9 с (остальное — задержка модели/сеть).
+
 ## Критерии готовности (проверяемые)
 
 1. `computer-used tools/list` → ≥12 инструментов, exit 0.
